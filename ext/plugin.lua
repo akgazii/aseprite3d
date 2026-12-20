@@ -1337,8 +1337,15 @@ local function toggleFull()
   repaint()
 end
 
+-- app.sprites starts with the last opened one
+local function openFiles()
+  local list = {}
+  for _, s in ipairs(app.sprites) do table.insert(list, 1, s) end
+  return list
+end
+
 local function goFile(d)
-  local list = app.sprites
+  local list = openFiles()
   for i, s in ipairs(list) do
     if s == E.sprite then app.sprite = list[(i - 1 + d) % #list + 1] return end
   end
@@ -1353,7 +1360,7 @@ end
 -- open files, a page at a time
 local menuFiles
 menuFiles = function(page)
-  local list, items, n = app.sprites, {}, 20
+  local list, items, n = openFiles(), {}, 20
   local now = 1
   for i, s in ipairs(list) do if s == E.sprite then now = i end end
   local pages = math.ceil(#list / n)
