@@ -17,31 +17,35 @@ to switch between english and turkish click the flags at the bottom left, or use
 
 ## what it does
 
-- cubes, cylinders, planes, or import your own .obj
+- cube, cylinder, plane, cone, sphere, torus, or import your own .obj
 - paint with pencil, spray, eraser, bucket etc, right on the model
 - move / scale / rotate with handles, snaps to a grid
-- edit mode with extrude, loop cut and delete faces
-- blender style shortcuts, and you can change them
+- edit mode with vertex, edge and face select, box select and loop select
+- extrude, inset, bevel, loop cut, subdivide, merge, fill, bridge, separate, symmetrize
+- 3d cursor, x-ray, hide, select more than one object
+- tools on the left and shortcuts like blender, and you can change them
 - uvs are made automatically and line up with the pixels
 - mirror painting
 - copy a part from one sprite and paste it in another, the paint comes with it
 - the model is saved inside the sprite, and ctrl+z works on it too
 - exports .obj + .mtl + .png, every object stays a separate part
 
-![model menu](screenshots/menu.png)
+![mesh menu](screenshots/menu.png)
 
 ## keys
 
 works like blender. press G, R or S and move the mouse, X / Y / Z locks it to an axis, or just type a number. click to confirm, right click or Esc to cancel.
 
-- G move, R rotate, S scale, B paint
-- Tab object / edit mode
-- E extrude, Ctrl+R loop cut, X delete, A select all faces
+- G move, R rotate, S scale, B paint, W select box
+- Tab object / edit mode, 1 / 2 / 3 vertex, edge, face
+- A select all, Alt+A none, Ctrl+I invert, L linked, Shift click to add, Alt click for a loop
+- E extrude, I inset, Ctrl+B bevel, Ctrl+R loop cut (wheel for more cuts)
+- M merge, F fill, P separate, X delete, H hide, Alt+H show
 - Shift+D duplicate, Shift+A add, Ctrl+J join, F2 rename, Ctrl+C / Ctrl+V
-- 1 front, 3 right, 7 top (with Ctrl the other side), 5 perspective / ortho, F frame all
-- U unwrap, M mirror, Ctrl+Space fullscreen
+- numpad 1 front, 3 right, 7 top (with Ctrl the other side), 5 perspective / ortho, Home frame all
+- U unwrap, Shift+M mirror, Alt+Z x-ray, Ctrl+Space fullscreen
 - middle or right mouse: orbit, with Shift: pan, with Ctrl or the wheel: zoom
-- right click: menu
+- right click: menu, Shift + right click: put the 3d cursor
 
 you can change all of them in File > Keyboard Shortcuts.
 

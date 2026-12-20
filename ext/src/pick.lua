@@ -35,7 +35,7 @@ function P.raycast(model, ox, oy, oz, dx, dy, dz)
   local best, bt = nil, math.huge
   for oi, o in ipairs(model.objects) do
     local vs = o.verts
-    for fi, f in ipairs(o.faces) do
+    for fi, f in ipairs(o.hidden and {} or o.faces) do
       local n = #f.v
       for k = 2, n - 1 do
         local t, b1, b2 = rayTri(ox, oy, oz, dx, dy, dz, vs[f.v[1]], vs[f.v[k]], vs[f.v[k + 1]], o.doubleSided)
@@ -55,7 +55,7 @@ function P.locate(model, x, y, z, eps)
   local best, bd = nil, math.huge
   for oi, o in ipairs(model.objects) do
     local vs = o.verts
-    for fi, f in ipairs(o.faces) do
+    for fi, f in ipairs(o.hidden and {} or o.faces) do
       local n = #f.v
       for k = 2, n - 1 do
         local a, b, c = vs[f.v[1]], vs[f.v[k]], vs[f.v[k + 1]]

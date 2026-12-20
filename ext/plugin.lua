@@ -1,20 +1,25 @@
 local NS = "aseprite3d"
 local OLD_NS = "pikselpoli3d" -- models saved before the rename
 local lang, flags, tr
-local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube
+local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons
 local E = nil
 local prefs = {}
-local startModal, startLoopCut
+local startModal, startLoopCut, startSlide
 
 local ACTIONS = {
-  { "move", "Move", "G" }, { "rotate", "Rotate", "R" }, { "scale", "Scale", "S" }, { "paint", "Paint", "B" },
-  { "mode", "Object / Edit Mode", "Tab" }, { "extrude", "Extrude Faces", "E" }, { "loopcut", "Loop Cut", "Ctrl+R" },
-  { "delete", "Delete", "X" }, { "all", "Select All Faces", "A" }, { "duplicate", "Duplicate", "Shift+D" },
+  { "select", "Select Box", "W" }, { "move", "Move", "G" }, { "rotate", "Rotate", "R" }, { "scale", "Scale", "S" },
+  { "paint", "Paint", "B" }, { "mode", "Object / Edit Mode", "Tab" }, { "vert", "Vertex Select", "1" },
+  { "edge", "Edge Select", "2" }, { "face", "Face Select", "3" }, { "all", "Select All", "A" },
+  { "none", "Select None", "Alt+A" }, { "invert", "Invert Selection", "Ctrl+I" }, { "linked", "Select Linked", "L" },
+  { "extrude", "Extrude Faces", "E" }, { "inset", "Inset Faces", "I" }, { "bevel", "Bevel Edges", "Ctrl+B" },
+  { "loopcut", "Loop Cut", "Ctrl+R" }, { "merge", "Merge at Center", "M" }, { "fill", "Fill", "F" },
+  { "separate", "Separate", "P" }, { "delete", "Delete", "X" }, { "duplicate", "Duplicate", "Shift+D" },
   { "copy", "Copy", "Ctrl+C" }, { "paste", "Paste", "Ctrl+V" }, { "join", "Join", "Ctrl+J" }, { "rename", "Rename", "F2" },
-  { "add", "Add", "Shift+A" }, { "unwrap", "Unwrap", "U" }, { "mirror", "Mirror X", "M" }, { "frame", "Frame All", "F" },
-  { "ortho", "Perspective / Ortho", "5" }, { "front", "Front View", "1" }, { "back", "Back View", "Ctrl+1" },
-  { "right", "Right View", "3" }, { "left", "Left View", "Ctrl+3" }, { "top", "Top View", "7" }, { "bottom", "Bottom View", "Ctrl+7" },
-  { "full", "Fullscreen", "Ctrl+Space" },
+  { "add", "Add", "Shift+A" }, { "hide", "Hide", "H" }, { "unhide", "Show Hidden", "Alt+H" }, { "unwrap", "Unwrap", "U" },
+  { "mirror", "Mirror X", "Shift+M" }, { "xray", "X-Ray", "Alt+Z" }, { "frame", "Frame All", "Home" },
+  { "ortho", "Perspective / Ortho", "Num5" }, { "front", "Front View", "Num1" }, { "back", "Back View", "Ctrl+Num1" },
+  { "right", "Right View", "Num3" }, { "left", "Left View", "Ctrl+Num3" }, { "top", "Top View", "Num7" },
+  { "bottom", "Bottom View", "Ctrl+Num7" }, { "full", "Fullscreen", "Ctrl+Space" },
 }
 local RUN = {}
 
@@ -31,7 +36,8 @@ local KEY_CODES = { Tab = "Tab", Delete = "Delete", Escape = "Esc", Enter = "Ent
 
 local function keyName(ev)
   local code, key = ev.code or "", ev.key or ""
-  local k = code:match("^Key(%a)$") or code:match("^Digit(%d)$") or code:match("^Numpad(%d)$") or code:match("^F%d+$") or KEY_CODES[code]
+  local pad = code:match("^Numpad(%d)$")
+  local k = code:match("^Key(%a)$") or code:match("^Digit(%d)$") or (pad and "Num" .. pad) or code:match("^F%d+$") or KEY_CODES[code]
   if k then return k end
   if key == "\t" then return "Tab" end
   if key ~= "" and key:byte() > 32 and key:byte() ~= 127 then return key:upper() end
@@ -62,6 +68,8 @@ local function loadModules(plugin)
   mesh.init(tr)
   objio.init(tr)
   viewcube.init(tr)
+  ops = dofile(app.fs.joinPath(base, "ops.lua"))
+  icons = dofile(app.fs.joinPath(base, "icons.lua"))
 end
 
 local function activeSprite() return app.sprite or app.activeSprite end
@@ -83,6 +91,12 @@ local function loadModel(spr)
   local m = mesh.deserialize(s)
   if not m then m = mesh.newModel(spr.width, spr.height) end
   m.texW, m.texH = spr.width, spr.height
+  local picked = {}
+  if E.model and E.osel then
+    for i, o in ipairs(E.model.objects) do if E.osel[o] then picked[#picked + 1] = m.objects[i] end end
+  end
+  E.osel = {}
+  for _, o in ipairs(picked) do E.osel[o] = true end
   E.model = m
   E.savedStr = s
   E.modal = nil
@@ -172,6 +186,84 @@ end
 
 local function selectedObj()
   return E.sel and E.model.objects[E.sel] or nil
+end
+
+-- every selected object. E.sel is the active one, E.osel only counts while it contains it
+local function selObjs()
+  local a = selectedObj()
+  if not a then return {} end
+  if not E.osel[a] then return { a } end
+  local l = {}
+  for _, o in ipairs(E.model.objects) do if E.osel[o] then l[#l + 1] = o end end
+  return l
+end
+
+local function selectObjs(list, active)
+  E.osel, E.sel = {}, nil
+  for _, o in ipairs(list) do E.osel[o] = true end
+  active = active or list[#list]
+  for i, o in ipairs(E.model.objects) do if o == active then E.sel = i end end
+end
+
+-- edit mode: E.smode says which of vsel / esel / fsel the user picks, the other two follow it
+local function clearSel() E.fsel, E.vsel, E.esel = {}, {}, {} end
+
+local function selVerts(o)
+  local set = {}
+  if E.smode == "vert" then
+    for v in pairs(E.vsel) do if o.verts[v] then set[v] = true end end
+  elseif E.smode == "edge" then
+    for k in pairs(E.esel) do
+      local a, b = ops.ends(k)
+      if o.verts[a] and o.verts[b] then set[a], set[b] = true, true end
+    end
+  else
+    set = edit.selectedVerts(o, E.fsel)
+  end
+  return next(set) and set or nil
+end
+
+local function syncSel(from)
+  local o = selectedObj()
+  if not o then return clearSel() end
+  from = from or E.smode
+  if from == "face" then
+    E.vsel = edit.selectedVerts(o, E.fsel)
+    E.esel = {}
+    for fi in pairs(E.fsel) do
+      local v = o.faces[fi].v
+      for k = 1, #v do E.esel[ops.ekey(v[k], v[k % #v + 1])] = true end
+    end
+    return
+  end
+  if from == "edge" then
+    E.vsel = {}
+    for k in pairs(E.esel) do
+      local a, b = ops.ends(k)
+      E.vsel[a], E.vsel[b] = true, true
+    end
+  else
+    E.esel = {}
+  end
+  E.fsel = {}
+  for fi, f in ipairs(o.faces) do
+    local all = true
+    for k, v in ipairs(f.v) do
+      local w = f.v[k % #f.v + 1]
+      if from == "vert" and E.vsel[v] and E.vsel[w] then E.esel[ops.ekey(v, w)] = true end
+      if not E.vsel[v] then all = false end
+    end
+    if all then E.fsel[fi] = true end
+  end
+end
+
+local function setSelectMode(m)
+  if E.mode ~= "edit" then return end
+  E.smode = m
+  if m == "edge" and selectedObj() then
+    syncSel("edge")
+  end
+  E.msg = nil
 end
 
 local function fillFace(spr, tool, fid, tx, ty)
@@ -282,6 +374,9 @@ local function addShape(kind, segs)
   if kind == "cube" then obj = mesh.addCube(m, 1)
   elseif kind == "plane" then obj = mesh.addPlane(m, 1)
   elseif kind == "cylinder" then obj = mesh.addCylinder(m, segs or 8, 0.5, 1)
+  elseif kind == "cone" then obj = mesh.addCone(m)
+  elseif kind == "sphere" then obj = mesh.addSphere(m)
+  elseif kind == "torus" then obj = mesh.addTorus(m)
   end
   local ok, d = unwrap.unwrap(m, { obj }, m.density)
   if not ok then
@@ -290,7 +385,12 @@ local function addShape(kind, segs)
     return
   end
   E.sel = #m.objects
-  if #m.objects > 1 then
+  E.mode = "object"
+  clearSel()
+  local cur = E.cursor
+  if cur[1] ~= 0 or cur[2] ~= 0 or cur[3] ~= 0 then
+    mesh.translate(obj, cur[1], cur[2], cur[3])
+  elseif #m.objects > 1 then
     local maxX = -math.huge
     for i = 1, #m.objects - 1 do
       local _, mx = mesh.bounds(m.objects[i])
@@ -314,7 +414,7 @@ local function withSelected(label, fn)
     repaint()
     return
   end
-  fn(o)
+  for _, ob in ipairs(selObjs()) do fn(ob) end
   saveModel(label)
   repaint()
 end
@@ -345,7 +445,14 @@ local function fitSides(o, sides)
     o.faces[fi].uv = nil
   end
   if unwrap.unwrap(E.model, { o }, E.model.density, 1, { [o] = set }) then return true end
-  for fi, uv in pairs(saved) do o.faces[fi].uv = uv end
+  for _, fi in ipairs(sides) do
+    local f = o.faces[fi]
+    f.uv = saved[fi]
+    if not f.uv then
+      f.uv = {}
+      for k = 1, #f.v do f.uv[k] = { 0, 0 } end
+    end
+  end
   return false
 end
 
@@ -357,6 +464,8 @@ local function doExtrude()
     return
   end
   local index, before = E.sel, mesh.copy(o)
+  local keepF, keepV, keepE = E.fsel, E.vsel, E.esel
+  E.fsel = mesh.copy(E.fsel)
   local nx, ny, nz = 0, 0, 0
   for fi in pairs(E.fsel) do
     local a, b, c = unwrap.faceNormal(o.verts, o.faces[fi])
@@ -370,57 +479,302 @@ local function doExtrude()
     return
   end
   fitSides(o, sides)
+  syncSel("face")
   startModal("move", {
     label = tr("3D: extrude"), name = tr("Extrude"), axis = { nx / l, ny / l, nz / l }, base = dist, force = true,
-    cancel = function() E.model.objects[index] = before end,
+    cancel = function()
+      E.model.objects[index] = before
+      E.fsel, E.vsel, E.esel = keepF, keepV, keepE
+    end,
     done = function()
       if not fitSides(o, sides) then E.msg = tr("Extruded, but no texture space for the sides so edge pixels were stretched") end
     end,
   })
 end
 
-local function doDeleteFaces()
-  withFaces(tr("3D: delete faces"), function(o)
-    edit.deleteFaces(o, E.fsel)
-    E.fsel = {}
-    if #o.faces == 0 then
-      table.remove(E.model.objects, E.sel)
-      E.sel = nil
-    end
-  end)
+local function dropIfEmpty()
+  local o = selectedObj()
+  if o and #o.faces == 0 then
+    table.remove(E.model.objects, E.sel)
+    E.sel = nil
+  end
 end
 
-local function selectAllFaces()
+-- vertices and edges take every face that uses them, like deleting them in Blender
+local function doDeleteFaces()
   local o = selectedObj()
-  if not o then
-    setStatus(tr("Click an object first"))
+  if not o or not selVerts(o) then
+    setStatus(tr("Nothing selected"))
     repaint()
     return
   end
-  local all = E.mode == "edit" and fselCount() == #o.faces
-  E.mode = "edit"
-  if E.tool == "paint" then E.tool = "move" end
-  E.fsel = {}
-  if not all then for fi = 1, #o.faces do E.fsel[fi] = true end end
-  E.msg = nil
+  local set = E.fsel
+  if E.smode ~= "face" then
+    set = {}
+    for fi, f in ipairs(o.faces) do
+      for k, v in ipairs(f.v) do
+        if E.smode == "vert" and E.vsel[v] or E.smode == "edge" and E.esel[ops.ekey(v, f.v[k % #f.v + 1])] then set[fi] = true end
+      end
+    end
+  end
+  edit.deleteFaces(o, set)
+  clearSel()
+  dropIfEmpty()
+  saveModel(tr("3D: delete faces"))
   repaint()
 end
 
-local function doDuplicate()
+-- runs a mesh operation on the active object. fn returns false (and maybe a message) when it can't
+local function meshOp(label, fn)
   local o = selectedObj()
-  if not o then
+  if E.mode ~= "edit" or not o or not selVerts(o) then
+    setStatus(tr("Select something in Edit Mode first"))
+    repaint()
+    return
+  end
+  local ok, msg = fn(o)
+  if ok then
+    dropIfEmpty()
+    saveModel(label)
+  end
+  setStatus(msg)
+  repaint()
+end
+
+local function needFaces() return false, tr("Pick a face first: Tab for Edit Mode, then click one (Shift to select more).") end
+
+local function doMergeVerts()
+  meshOp(tr("3D: merge"), function(o)
+    local n = ops.mergeCenter(o, selVerts(o))
+    if n == 0 then return false, tr("Select at least two points") end
+    clearSel()
+    return true, tr("%d points merged", n)
+  end)
+end
+
+local function doMergeClose()
+  meshOp(tr("3D: merge"), function(o)
+    local n = ops.mergeClose(o, selVerts(o), 0.01)
+    if n == 0 then return false, tr("No points close enough to merge") end
+    clearSel()
+    return true, tr("%d points merged", n)
+  end)
+end
+
+local function doFill()
+  meshOp(tr("3D: fill"), function(o)
+    local added = ops.fill(o, selVerts(o))
+    if not added then return false, tr("Select at least three points or an open edge") end
+    fitSides(o, added)
+    syncSel()
+    return true, tr("%d faces added", #added)
+  end)
+end
+
+local function doBridge()
+  meshOp(tr("3D: bridge"), function(o)
+    local added = ops.bridge(o, E.fsel)
+    if not added then return false, tr("Select two faces with the same number of corners") end
+    fitSides(o, added)
+    clearSel()
+    return true, tr("%d faces added", #added)
+  end)
+end
+
+local function doSubdivide()
+  meshOp(tr("3D: subdivide"), function(o)
+    if fselCount() == 0 then return needFaces() end
+    E.fsel = ops.subdivide(o, E.fsel)
+    syncSel("face")
+    return true
+  end)
+end
+
+local function doFlip()
+  meshOp(tr("3D: flip normals"), function(o)
+    if fselCount() == 0 then return needFaces() end
+    ops.flip(o, E.fsel)
+    return true
+  end)
+end
+
+local function doSeparate()
+  meshOp(tr("3D: separate"), function(o)
+    if fselCount() == 0 then return needFaces() end
+    local part = ops.separate(o, E.fsel)
+    if not part then return false, tr("Can't separate the whole object") end
+    part.name = o.name:gsub(" %d+$", "") .. " " .. E.model.nextId
+    part.doubleSided = o.doubleSided
+    E.model.nextId = E.model.nextId + 1
+    table.insert(E.model.objects, part)
+    clearSel()
+    E.mode = "object"
+    selectObjs({ part })
+    return true, part.name
+  end)
+end
+
+local function doSymmetrize()
+  local list = selObjs()
+  if #list == 0 then setStatus(tr("Click an object first")) repaint() return end
+  local done = false
+  for _, o in ipairs(list) do done = ops.symmetrize(o) or done end
+  clearSel()
+  if done then
+    saveModel(tr("3D: symmetrize"))
+    setStatus(tr("Copied the +X side to -X"))
+  else
+    setStatus(tr("Nothing on the +X side (right of the blue line)"))
+  end
+  repaint()
+end
+
+local function slideOp(label, name, build, measure, finish)
+  local o = selectedObj()
+  if E.mode ~= "edit" or not o or not selVerts(o) then
+    setStatus(tr("Select something in Edit Mode first"))
+    repaint()
+    return
+  end
+  local index, before = E.sel, mesh.copy(o)
+  local keepF, keepV, keepE = E.fsel, E.vsel, E.esel
+  E.fsel = mesh.copy(E.fsel)
+  local verts = selVerts(o)
+  local P, extra = build(o)
+  if not P then
+    E.model.objects[index] = before
+    E.fsel = keepF
+    setStatus(extra)
+    repaint()
+    return
+  end
+  startSlide { label = label, name = name, o = o, P = P, verts = verts, orig = before.verts, measure = measure, force = true,
+    cancel = function()
+      E.model.objects[index] = before
+      E.fsel, E.vsel, E.esel = keepF, keepV, keepE
+    end,
+    done = function() if finish then finish(o, extra) end end }
+end
+
+local function doInset()
+  slideOp(tr("3D: inset"), tr("Inset"), function(o)
+    if fselCount() == 0 then return nil, select(2, needFaces()) end
+    local P = ops.inset(o, E.fsel)
+    if not P then return nil, tr("Can't inset the whole object") end
+    syncSel("face")
+    return P
+  end, -1)
+end
+
+local function doBevel()
+  slideOp(tr("3D: bevel"), tr("Bevel"), function(o)
+    syncSel()
+    local P, added = ops.bevel(o, E.esel)
+    if not P then return nil, tr("Select one or more edges to bevel") end
+    E.smode = "face"
+    E.fsel = {}
+    for _, fi in ipairs(added) do E.fsel[fi] = true end
+    syncSel("face")
+    return P, added
+  end, 1, function(o, added) fitSides(o, added) end)
+end
+
+local function selectNone()
+  if E.mode == "edit" then clearSel() else selectObjs({}) end
+  E.msg = nil
+end
+
+local function selectAll()
+  E.msg = nil
+  if E.mode ~= "edit" then
+    local list = {}
+    for _, o in ipairs(E.model.objects) do if not o.hidden then list[#list + 1] = o end end
+    if #selObjs() == #list then return selectNone() end
+    selectObjs(list, selectedObj())
+    return
+  end
+  local o = selectedObj()
+  if not o then return end
+  local all = fselCount() == #o.faces
+  clearSel()
+  if not all then
+    for fi = 1, #o.faces do E.fsel[fi] = true end
+    syncSel("face")
+  end
+end
+
+local function selectInvert()
+  if E.mode ~= "edit" then
+    local now, list = {}, {}
+    for _, o in ipairs(selObjs()) do now[o] = true end
+    for _, o in ipairs(E.model.objects) do if not o.hidden and not now[o] then list[#list + 1] = o end end
+    return selectObjs(list)
+  end
+  local o = selectedObj()
+  if not o then return end
+  if E.smode == "face" then
+    local s = {}
+    for fi = 1, #o.faces do if not E.fsel[fi] then s[fi] = true end end
+    E.fsel = s
+  elseif E.smode == "edge" then
+    local s = {}
+    for k in pairs(ops.edgeFaces(o)) do if not E.esel[k] then s[k] = true end end
+    E.esel = s
+  else
+    local s = {}
+    for v = 1, #o.verts do if not E.vsel[v] then s[v] = true end end
+    E.vsel = s
+  end
+  syncSel()
+end
+
+local function selectLinked()
+  local o = selectedObj()
+  if E.mode ~= "edit" or not o then return end
+  local start = selVerts(o)
+  if not start and E.hover and E.view then
+    local fid = hitAt(E.hover[1] - E.view.x, E.hover[2] - E.view.y)
+    if fid and fid // render.FACE_MUL == E.sel then start = { [o.faces[fid % render.FACE_MUL].v[1]] = true } end
+  end
+  if not start then return end
+  local set = {}
+  for v in pairs(start) do if not set[v] then for w in pairs(ops.linked(o, v)) do set[w] = true end end end
+  E.vsel = set
+  syncSel("vert")
+end
+
+local function doHide()
+  local list = selObjs()
+  if E.mode == "edit" or #list == 0 then return end
+  for _, o in ipairs(list) do o.hidden = true end
+  E.sel = nil
+  saveModel(tr("3D: hide"))
+  setStatus(tr("%d hidden, %s shows them again", #list, keyFor("unhide")))
+end
+
+local function doUnhide()
+  local list = {}
+  for _, o in ipairs(E.model.objects) do if o.hidden then o.hidden = nil list[#list + 1] = o end end
+  if #list == 0 then return end
+  selectObjs(list)
+  saveModel(tr("3D: show"))
+end
+
+local function doDuplicate()
+  local list = selObjs()
+  if #list == 0 then
     setStatus(tr("Click an object first"))
     repaint()
     return
   end
-  local from = E.sel
+  local from, copies = selectedObj(), {}
   E.mode = "object"
-  E.fsel = {}
-  mesh.duplicate(E.model, o)
-  E.sel = #E.model.objects
+  clearSel()
+  for _, o in ipairs(list) do copies[#copies + 1] = mesh.duplicate(E.model, o) end
+  selectObjs(copies)
   startModal("move", { label = tr("3D: duplicate"), name = tr("Duplicate"), force = true, cancel = function()
-    table.remove(E.model.objects, E.sel)
-    E.sel = from
+    for _ = 1, #copies do table.remove(E.model.objects) end
+    selectObjs(list, from)
   end })
 end
 
@@ -458,7 +812,7 @@ local function doPaste()
   local same = CLIP.sprite == spr
   local c = mesh.duplicate(E.model, CLIP.obj)
   E.sel = #E.model.objects
-  E.fsel = {}
+  clearSel()
   if same then
     local mn, mx = mesh.bounds(c)
     mesh.translate(c, (mx[1] - mn[1]) + 0.25, 0, 0)
@@ -538,6 +892,29 @@ end
 
 local function doMerge()
   local o = selectedObj()
+  local group = selObjs()
+  if #group > 1 then
+    local names = {}
+    for _, ob in ipairs(group) do
+      if ob ~= o then
+        names[#names + 1] = ob.name
+        local base = #o.verts
+        for _, p in ipairs(ob.verts) do o.verts[#o.verts + 1] = p end
+        for _, f in ipairs(ob.faces) do
+          for k = 1, #f.v do f.v[k] = f.v[k] + base end
+          o.faces[#o.faces + 1] = f
+        end
+        o.doubleSided = o.doubleSided or ob.doubleSided
+        for i, x in ipairs(E.model.objects) do if x == ob then table.remove(E.model.objects, i) break end end
+      end
+    end
+    clearSel()
+    selectObjs({ o })
+    saveModel(tr("3D: join"))
+    setStatus(tr("Joined %s into %s", table.concat(names, ", "), o.name))
+    repaint()
+    return
+  end
   if not o then setStatus(tr("Select the object to join first")) repaint() return end
   local names, idx = {}, {}
   for i, ob in ipairs(E.model.objects) do
@@ -566,19 +943,28 @@ local function doMerge()
     if ob == o then table.remove(E.model.objects, i) break end
   end
   for i, ob in ipairs(E.model.objects) do if ob == t then E.sel = i end end
-  E.fsel = {}
+  clearSel()
   saveModel(tr("3D: join"))
   setStatus(tr("Joined %s into %s", o.name, t.name))
   repaint()
 end
 
 local function doDeleteObject()
-  withSelected(tr("3D: delete object"), function(o)
-    table.remove(E.model.objects, E.sel)
-    E.sel = nil
-    E.fsel = {}
-    setStatus(tr("Deleted %s", o.name))
-  end)
+  local list = selObjs()
+  if #list == 0 then
+    setStatus(tr("Click an object first"))
+    repaint()
+    return
+  end
+  local gone, keep, names = {}, {}, {}
+  for _, o in ipairs(list) do gone[o] = true names[#names + 1] = o.name end
+  for _, o in ipairs(E.model.objects) do if not gone[o] then keep[#keep + 1] = o end end
+  E.model.objects = keep
+  E.sel = nil
+  clearSel()
+  saveModel(tr("3D: delete object"))
+  setStatus(tr("Deleted %s", table.concat(names, ", ")))
+  repaint()
 end
 
 local function reunwrap()
@@ -755,13 +1141,20 @@ end
 
 local GRIDS = { 0, 1 / 64, 1 / 32, 1 / 16, 1 / 8, 1 / 4, 1 / 2, 1 }
 local TOOLS = {
-  { id = "paint", text = "Paint" },
+  { id = "select", text = "Select Box" },
+  { id = "cursor", text = "3D Cursor" },
   { id = "move", text = "Move" },
-  { id = "scale", text = "Scale" },
   { id = "rotate", text = "Rotate" },
+  { id = "scale", text = "Scale" },
+  { id = "paint", text = "Paint", gap = true },
+  { id = "extrude", text = "Extrude Faces", edit = true, gap = true, op = doExtrude },
+  { id = "inset", text = "Inset Faces", edit = true, op = doInset },
+  { id = "bevel", text = "Bevel Edges", edit = true, op = doBevel },
+  { id = "loopcut", text = "Loop Cut", edit = true, op = function() startLoopCut() end },
 }
+local GIZMO_TOOLS = { move = true, rotate = true, scale = true }
 local function toolMode()
-  return E.tool == "paint" and "paint" or "select"
+  return (E.tool == "paint" or E.tool == "cursor") and E.tool or "select"
 end
 
 local function setTool(t)
@@ -807,6 +1200,8 @@ end
 local function toggleMode()
   E.mode = (E.mode == "edit") and "object" or "edit"
   if E.mode == "edit" and E.tool == "paint" then E.tool = "move" end
+  if E.mode == "edit" and selectedObj() then selectObjs({ selectedObj() }) end
+  if E.mode == "edit" and not selectedObj() and #E.model.objects == 1 then E.sel = 1 end
   E.msg = nil
   repaint()
 end
@@ -841,33 +1236,104 @@ local function menuAdd()
     { text = tr("Cylinder (%d sides)", 8), action = function() addShape("cylinder", 8) end },
     { text = tr("Cylinder (%d sides)", 16), action = function() addShape("cylinder", 16) end },
     { text = tr("Plane"), action = function() addShape("plane") end },
+    { text = tr("Cone"), action = function() addShape("cone") end },
+    { text = tr("Sphere"), action = function() addShape("sphere") end },
+    { text = tr("Torus"), action = function() addShape("torus") end },
     { sep = true },
     { text = tr("Import Wavefront (.obj)..."), action = function() importObj() end },
   }
 end
 
-local function menuModel()
-  local scaleBy = function(f)
-    if E.mode == "edit" then
-      return withFaces(tr("3D: scale faces"), function(o) edit.scaleSelected(o, E.fsel, f) end)
-    end
-    withSelected(tr("3D: scale"), function(o) mesh.scale(o, f) end)
+local function cursorToSelected()
+  local o = selectedObj()
+  if not o then return end
+  local mn, mx
+  for _, ob in ipairs(E.mode == "edit" and { o } or selObjs()) do
+    local a, b = gizmo.bounds(ob.verts, E.mode == "edit" and selVerts(o) or nil)
+    mn, mx = mn or a, mx or b
+    for k = 1, 3 do mn[k], mx[k] = math.min(mn[k], a[k]), math.max(mx[k], b[k]) end
   end
+  E.cursor = { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
+end
+
+local function selectedToCursor()
+  withSelected(tr("3D: move"), function(o)
+    local mn, mx = mesh.bounds(o)
+    mesh.translate(o, E.cursor[1] - (mn[1] + mx[1]) / 2, E.cursor[2] - mn[2], E.cursor[3] - (mn[3] + mx[3]) / 2)
+  end)
+end
+
+local function menuObject()
   return {
-    { text = tr("Extrude Faces"), key = keyFor("extrude"), action = doExtrude },
-    { text = tr("Loop Cut"), key = keyFor("loopcut"), action = function() startLoopCut() end },
-    { text = tr("Delete Faces"), key = keyFor("delete"), action = doDeleteFaces },
-    { text = tr("Select All Faces"), key = keyFor("all"), action = function() selectAllFaces() end },
-    { sep = true },
+    { text = tr("Duplicate"), key = keyFor("duplicate"), action = doDuplicate },
     { text = tr("Copy"), key = keyFor("copy"), action = doCopy },
     { text = tr("Paste"), key = keyFor("paste"), action = doPaste },
-    { text = tr("Duplicate"), key = keyFor("duplicate"), action = doDuplicate },
-    { text = tr("Rename..."), key = keyFor("rename"), action = doRename },
     { text = tr("Join..."), key = keyFor("join"), action = doMerge },
+    { text = tr("Rename..."), key = keyFor("rename"), action = doRename },
+    { sep = true },
     { text = tr("Rotate 90° on Y"), action = function() withSelected(tr("3D: rotate"), mesh.rotateY90) end },
-    { text = tr("Scale ×2"), action = function() scaleBy(2) end },
-    { text = tr("Scale ÷2"), action = function() scaleBy(0.5) end },
-    { text = tr("Delete Object"), action = doDeleteObject },
+    { text = tr("Flip X"), action = function()
+      withSelected(tr("3D: flip"), function(o)
+        local mn, mx = mesh.bounds(o)
+        ops.flipX(o, (mn[1] + mx[1]) / 2)
+      end)
+    end },
+    { text = tr("Symmetrize X"), action = doSymmetrize },
+    { sep = true },
+    { text = tr("Cursor to Selected"), action = cursorToSelected },
+    { text = tr("Selected to Cursor"), action = selectedToCursor },
+    { text = tr("Reset Cursor"), action = function() E.cursor = { 0, 0, 0 } end },
+    { sep = true },
+    { text = tr("Hide"), key = keyFor("hide"), action = doHide },
+    { text = tr("Show Hidden"), key = keyFor("unhide"), action = doUnhide },
+    { text = tr("Delete Object"), key = keyFor("delete"), action = doDeleteObject },
+  }
+end
+
+local function menuMesh()
+  return {
+    { text = tr("Extrude Faces"), key = keyFor("extrude"), action = doExtrude },
+    { text = tr("Inset Faces"), key = keyFor("inset"), action = doInset },
+    { text = tr("Bevel Edges"), key = keyFor("bevel"), action = doBevel },
+    { text = tr("Loop Cut"), key = keyFor("loopcut"), action = function() startLoopCut() end },
+    { text = tr("Subdivide"), action = doSubdivide },
+    { sep = true },
+    { text = tr("Merge at Center"), key = keyFor("merge"), action = doMergeVerts },
+    { text = tr("Merge by Distance"), action = doMergeClose },
+    { text = tr("Fill"), key = keyFor("fill"), action = doFill },
+    { text = tr("Bridge Faces"), action = doBridge },
+    { sep = true },
+    { text = tr("Flip Normals"), action = doFlip },
+    { text = tr("Symmetrize X"), action = doSymmetrize },
+    { text = tr("Separate"), key = keyFor("separate"), action = doSeparate },
+    { text = tr("Cursor to Selected"), action = cursorToSelected },
+    { sep = true },
+    { text = tr("Delete"), key = keyFor("delete"), action = doDeleteFaces },
+  }
+end
+
+local function menuModel() return E.mode == "edit" and menuMesh() or menuObject() end
+
+local function menuSelect()
+  local items = {
+    { text = tr("Select All"), key = keyFor("all"), action = selectAll },
+    { text = tr("Select None"), key = keyFor("none"), action = selectNone },
+    { text = tr("Invert Selection"), key = keyFor("invert"), action = selectInvert },
+  }
+  if E.mode == "edit" then
+    items[#items + 1] = { text = tr("Select Linked"), key = keyFor("linked"), action = selectLinked }
+    items[#items + 1] = { sep = true }
+    for _, m in ipairs({ { "vert", "Vertex Select" }, { "edge", "Edge Select" }, { "face", "Face Select" } }) do
+      items[#items + 1] = { text = tr(m[2]), key = keyFor(m[1]), check = E.smode == m[1], action = function() setSelectMode(m[1]) end }
+    end
+  end
+  return items
+end
+
+local function menuPivot()
+  return {
+    { text = tr("Pivot: Center"), check = E.pivot ~= "cursor", action = function() E.pivot = "center" end },
+    { text = tr("Pivot: 3D Cursor"), check = E.pivot == "cursor", action = function() E.pivot = "cursor" end },
   }
 end
 
@@ -911,6 +1377,8 @@ local function menuView()
       E.cam.ortho = o
     end },
     { sep = true },
+    { text = tr("X-Ray"), check = E.xray, key = keyFor("xray"), action = function() E.xray = not E.xray end },
+    { text = tr("Mirror X"), check = E.mirror, key = keyFor("mirror"), action = function() E.mirror = not E.mirror end },
     { text = tr("Lighting"), check = E.light, action = function() E.light = not E.light end },
     { text = tr("Alpha Clip"), check = E.cutout, action = function() E.cutout = not E.cutout end },
     { sep = true },
@@ -932,6 +1400,7 @@ local function buildToolbar(gc)
   local x = 2
   local function add(it, right)
     local tw = it.text and gc:measureText(it.text).width or 0
+    if it.img then it.w = 20 + (it.menu and 8 or 0) end
     it.w = it.w or (tw + 12 + (it.menu and 8 or 0))
     it.h = bh
     it.y = 2
@@ -945,25 +1414,41 @@ local function buildToolbar(gc)
     return it
   end
   add { id = "mode", text = E.mode == "edit" and tr("Edit Mode") or tr("Object Mode"), action = toggleMode, gap = 6 }
+  if E.mode == "edit" then
+    for _, m in ipairs({ "vert", "edge", "face" }) do
+      add { id = m, img = m, tip = ({ vert = "Vertex Select", edge = "Edge Select", face = "Face Select" })[m], active = E.smode == m,
+        action = function() setSelectMode(m) end, gap = m == "face" and 6 or 0 }
+    end
+  end
+  add { id = "view", text = tr("View"), menu = menuView }
+  add { id = "sel", text = tr("Select"), menu = menuSelect }
   add { id = "add", text = tr("Add"), menu = menuAdd }
-  add { id = "model", text = tr("Model"), menu = menuModel }
+  add { id = "model", text = E.mode == "edit" and tr("Mesh") or tr("Object"), menu = menuModel }
   add { id = "uv", text = tr("UV"), menu = menuUV }
   add { id = "file", text = tr("File"), menu = menuFile, gap = 6 }
-  add { id = "gl", w = 12, arrow = "left", action = function() stepGrid(-1) end, gap = 0 }
-  add { id = "grid", text = tr("Grid %s", gridLabel(E.grid)), action = function() stepGrid(1) end, gap = 0 }
-  add { id = "gr", w = 12, arrow = "right", action = function() stepGrid(1) end, gap = 6 }
-  add { id = "mirror", text = tr("Mirror X"), active = E.mirror, action = function() E.mirror = not E.mirror end }
   local rx = gc.width - 2
   local rights = {
-    { id = "full", w = bh, icon = "full", action = toggleFull },
-    { id = "proj", text = E.cam.ortho and tr("Ortho") or tr("Persp"), action = function() E.cam.ortho = not E.cam.ortho end },
-    { id = "view", text = tr("View"), menu = menuView },
+    { id = "full", w = bh, icon = "full", tip = "Fullscreen", action = toggleFull },
+    { id = "xray", img = "xray", tip = "X-Ray", active = E.xray, action = function() E.xray = not E.xray end },
+    { id = "pivot", img = "pivot", tip = "Pivot Point", menu = menuPivot },
   }
   for _, it in ipairs(rights) do
     add(it, true)
     rx = rx - it.w
     it.x = rx
     rx = rx - 2
+  end
+  -- these only show up when the window is wide enough
+  local function fits(w) return x + w < rx end
+  local label = tr("Grid %s", gridLabel(E.grid))
+  local gw = gc:measureText(label).width + 12
+  if fits(gw + 30) then
+    add { id = "gl", w = 12, arrow = "left", action = function() stepGrid(-1) end, gap = 0 }
+    add { id = "grid", text = label, action = function() stepGrid(1) end, gap = 0 }
+    add { id = "gr", w = 12, arrow = "right", action = function() stepGrid(1) end, gap = 6 }
+  end
+  if fits(gc:measureText(tr("Mirror X")).width + 12) then
+    add { id = "mirror", text = tr("Mirror X"), active = E.mirror, action = function() E.mirror = not E.mirror end }
   end
   return items, bh + 4
 end
@@ -989,6 +1474,13 @@ local function drawToolbar(gc, items, tbh)
       local tx = it.x + (it.w - tw - (it.menu and 8 or 0)) / 2
       gc:fillText(it.text, math.floor(tx), it.y + 4)
       if it.menu then triangle(gc, it.x + it.w - 8, it.y + it.h / 2, 3, "down") end
+    elseif it.img then
+      if it.active then
+        gc.color = Color { r = 71, g = 114, b = 179, a = 255 }
+        gc:fillRect(Rectangle(it.x + 1, it.y + 1, it.w - 2, it.h - 3))
+      end
+      gc:drawImage(icons[it.img], it.x + 2, it.y + math.floor((it.h - icons.SIZE) / 2))
+      if it.menu then triangle(gc, it.x + it.w - 6, it.y + it.h / 2, 3, "down") end
     elseif it.arrow then
       triangle(gc, it.x + it.w / 2, it.y + it.h / 2, 3, it.arrow)
     elseif it.icon == "full" then
@@ -1073,20 +1565,25 @@ end
 
 local function statusParts()
   local tm = toolMode()
-  local tname = tr(({ paint = "Paint", move = "Move", scale = "Scale", rotate = "Rotate" })[E.tool])
+  local tname = tr(({ paint = "Paint", move = "Move", scale = "Scale", rotate = "Rotate", select = "Select Box", cursor = "3D Cursor" })[E.tool])
   local head = tm == "paint" and tname or ((E.mode == "edit" and tr("Edit") or tr("Object")) .. ": " .. tname)
-  if E.modal and E.modal.kind ~= "loopcut" then
+  if E.modal and E.modal.kind == "slide" then
+    return E.modal.name, (E.msg or "") .. "  |  " .. tr("Move the mouse or type a number, click: confirm, Esc: cancel")
+  elseif E.modal and E.modal.kind ~= "loopcut" then
     return E.modal.name, (E.msg or "") .. "  |  " .. tr("X/Y/Z: axis, type a number, click: confirm, Esc: cancel")
   elseif E.modal then
-    return tr("Loop Cut"), tr("Point at a face and click to cut it, Esc: cancel")
+    return tr("Loop Cut"), tr("%d cuts (wheel), click a face to cut, Esc: cancel", E.modal.count)
   end
   if E.msg then return head, E.msg end
   local nv, nf = mesh.counts(E.model)
   local selTxt
   if E.mode == "edit" then
-    selTxt = tr("%d faces selected", fselCount())
+    local n = 0
+    for _ in pairs(E.smode == "vert" and E.vsel or E.smode == "edge" and E.esel or E.fsel) do n = n + 1 end
+    selTxt = tr("%d selected", n)
   else
-    selTxt = selectedObj() and selectedObj().name or "-"
+    local list = selObjs()
+    selTxt = #list > 1 and tr("%d objects", #list) or list[1] and list[1].name or "-"
   end
   local hint
   if #E.model.objects == 0 then
@@ -1105,8 +1602,8 @@ end
 local function drawPanel(gc)
   local p = E.panel
   local rh = gc:measureText("Ag").height + 5
-  local half = math.ceil(#ACTIONS / 2)
-  local w = math.min(gc.width - 8, 440)
+  local half = math.ceil(#ACTIONS / 3)
+  local w = math.min(gc.width - 8, 640)
   local h = (half + 3) * rh + 12
   local x, y = math.floor((gc.width - w) / 2), math.max(0, math.floor((gc.height - h) / 2))
   themeRect(gc, "menu", Rectangle(x, y, w, h), 211, 203, 190)
@@ -1126,7 +1623,7 @@ local function drawPanel(gc)
     gc:fillText(text, rx + 4, ry + 2)
     if key then gc:fillText(key, rx + rw - gc:measureText(key).width - 4, ry + 2) end
   end
-  local cw = math.floor((w - 20) / 2)
+  local cw = math.floor((w - 28) / 3)
   for i, a in ipairs(ACTIONS) do
     local col, row = (i - 1) // half, (i - 1) % half
     local key = keyFor(a[1])
@@ -1204,43 +1701,73 @@ local function drawStatus(gc, y, h)
   gc:fillText(text, x + hw + 10, ty)
 end
 
+-- points of an object that are really visible: one of their faces shows up right next to them
+local function visibleVerts(res, oi)
+  local o, P = E.model.objects[oi], res.proj[oi]
+  local near = {}
+  for fi, f in ipairs(o.faces) do
+    for _, v in ipairs(f.v) do
+      near[v] = near[v] or {}
+      near[v][oi * render.FACE_MUL + fi] = true
+    end
+  end
+  local out = {}
+  for v, p in pairs(P.scr) do
+    local cx, cy = math.floor(p[1]), math.floor(p[2])
+    for y = math.max(0, cy - 2), math.min(res.H - 1, cy + 2) do
+      for x = math.max(0, cx - 2), math.min(res.W - 1, cx + 2) do
+        if near[v] and near[v][res.fid[y * res.W + x + 1]] then out[v] = true end
+      end
+    end
+  end
+  return out
+end
+local function seenVerts(oi)
+  local c = E.seen
+  if not c or c.res ~= E.last or c.oi ~= oi or c.n ~= #E.model.objects[oi].verts then
+    c = { res = E.last, oi = oi, n = #E.model.objects[oi].verts, set = visibleVerts(E.last, oi) }
+    E.seen = c
+  end
+  return c.set
+end
+
+local SHELF = 26
+
+-- the points a transform works on: the edit selection, or every point of the selected objects
+local function grabbed()
+  local o = selectedObj()
+  if not o then return nil end
+  if E.mode == "edit" then
+    local set = selVerts(o)
+    if not set then return nil end
+    return o.verts, set
+  end
+  local list = selObjs()
+  if #list == 1 then return o.verts end
+  local all = {}
+  for _, ob in ipairs(list) do for _, p in ipairs(ob.verts) do all[#all + 1] = p end end
+  return all
+end
+
 local function drawOverlays(gc, res, ox, oy, scale)
   local function P2(q) return q[1] * scale + ox, q[2] * scale + oy end
   local o = selectedObj()
-  local P = o and res.proj[E.sel]
-  if P then
-    if E.mode == "edit" then
-      gc.color = Color { r = 255, g = 150, b = 30, a = 90 }
-      for fi in pairs(E.fsel) do
-        local f = o.faces[fi]
-        if f and (P.front[fi] or o.doubleSided) then
-          local okAll = true
-          for _, vi in ipairs(f.v) do if not P.scr[vi] then okAll = false end end
-          if okAll then
-            gc:beginPath()
-            for k, vi in ipairs(f.v) do
-              local x, y = P2(P.scr[vi])
-              if k == 1 then gc:moveTo(x, y) else gc:lineTo(x, y) end
-            end
-            gc:closePath()
-            gc:fill()
-          end
-        end
-      end
-      gc.color = Color { r = 20, g = 20, b = 30, a = 200 }
-    else
-      gc.color = Color { r = 255, g = 255, b = 255, a = 0 }
-    end
-    gc.strokeWidth = 1
+  gc.strokeWidth = 1
+  local function wire(ob, P, all, r, g, b, a)
+    gc.color = Color { r = r, g = g, b = b, a = a }
     gc:beginPath()
-    for fi, f in ipairs(E.mode == "edit" and o.faces or {}) do
-      if P.front[fi] or o.doubleSided then
+    local done = {}
+    for fi, f in ipairs(ob.faces) do
+      if all or P.front[fi] or ob.doubleSided then
         local n = #f.v
         for k = 1, n do
-          local a, b = P.scr[f.v[k]], P.scr[f.v[k % n + 1]]
-          if a and b then
-            local x1, y1 = P2(a)
-            local x2, y2 = P2(b)
+          local va, vb = f.v[k], f.v[k % n + 1]
+          local p, q = P.scr[va], P.scr[vb]
+          local key = ops.ekey(va, vb)
+          if p and q and not done[key] then
+            done[key] = true
+            local x1, y1 = P2(p)
+            local x2, y2 = P2(q)
             gc:moveTo(x1, y1)
             gc:lineTo(x2, y2)
           end
@@ -1248,6 +1775,60 @@ local function drawOverlays(gc, res, ox, oy, scale)
       end
     end
     gc:stroke()
+  end
+  if E.xray then
+    for oi, ob in ipairs(E.model.objects) do
+      if not ob.hidden and (E.mode ~= "edit" or oi ~= E.sel) then wire(ob, res.proj[oi], true, 20, 20, 30, 120) end
+    end
+  end
+  local P = o and res.proj[E.sel]
+  if P and E.mode == "edit" then
+    gc.color = Color { r = 255, g = 150, b = 30, a = 90 }
+    for fi in pairs(E.fsel) do
+      local f = o.faces[fi]
+      if f and (E.xray or P.front[fi] or o.doubleSided) then
+        local okAll = true
+        for _, vi in ipairs(f.v) do if not P.scr[vi] then okAll = false end end
+        if okAll then
+          gc:beginPath()
+          for k, vi in ipairs(f.v) do
+            local x, y = P2(P.scr[vi])
+            if k == 1 then gc:moveTo(x, y) else gc:lineTo(x, y) end
+          end
+          gc:closePath()
+          gc:fill()
+        end
+      end
+    end
+    if E.xray then wire(o, P, true, 20, 20, 30, 110) end
+    wire(o, P, false, 20, 20, 30, 220)
+    if E.smode ~= "face" then
+      gc.color = Color { r = 255, g = 160, b = 50, a = 255 }
+      gc.strokeWidth = E.smode == "edge" and 2 or 1
+      gc:beginPath()
+      for key in pairs(E.esel) do
+        local a, b = ops.ends(key)
+        local p, q = P.scr[a], P.scr[b]
+        if p and q then
+          local x1, y1 = P2(p)
+          local x2, y2 = P2(q)
+          gc:moveTo(x1, y1)
+          gc:lineTo(x2, y2)
+        end
+      end
+      gc:stroke()
+      gc.strokeWidth = 1
+    end
+    if E.smode == "vert" then
+      local see = E.xray and {} or seenVerts(E.sel)
+      for vi, p in pairs(P.scr) do
+        if E.xray or see[vi] or E.vsel[vi] then
+          local x, y = P2(p)
+          gc.color = E.vsel[vi] and Color { r = 255, g = 160, b = 50, a = 255 } or Color { r = 20, g = 20, b = 30, a = 255 }
+          gc:fillRect(Rectangle(math.floor(x) - 2, math.floor(y) - 2, 4, 4))
+        end
+      end
+    end
   end
 
   local V = { S = res.S, scale = scale, ox = ox, oy = oy }
@@ -1261,9 +1842,9 @@ local function drawOverlays(gc, res, ox, oy, scale)
       for _, e in ipairs(gizmo.boxEdges(V, mn, mx)) do gc:moveTo(e[1], e[2]) gc:lineTo(e[3], e[4]) end
       gc:stroke()
     end
-    if o then
-      local mn, mx = gizmo.bounds(o.verts)
-      gc.color = Color { r = 60, g = 160, b = 255, a = 255 }
+    for _, ob in ipairs(selObjs()) do
+      local mn, mx = gizmo.bounds(ob.verts)
+      gc.color = ob == o and Color { r = 60, g = 160, b = 255, a = 255 } or Color { r = 40, g = 100, b = 190, a = 255 }
       gc:beginPath()
       for _, e in ipairs(gizmo.boxEdges(V, mn, mx)) do gc:moveTo(e[1], e[2]) gc:lineTo(e[3], e[4]) end
       gc:stroke()
@@ -1271,12 +1852,9 @@ local function drawOverlays(gc, res, ox, oy, scale)
   end
   E.gizmo = nil
   if toolMode() ~= "paint" and o and not E.modal then
-    local set = nil
-    if E.mode == "edit" then
-      set = fselCount() > 0 and edit.selectedVerts(o, E.fsel) or nil
-    end
-    if E.mode ~= "edit" or set then
-      E.gizmo = gizmo.build(E.tool, o.verts, set, V)
+    local verts, set = grabbed()
+    if verts and GIZMO_TOOLS[E.tool] then
+      E.gizmo = gizmo.build(E.tool, verts, set, V, E.pivot == "cursor" and E.cursor or nil)
       E.gizmoSet = set
     end
   end
@@ -1337,8 +1915,22 @@ local function drawOverlays(gc, res, ox, oy, scale)
     end
   end
 
+  local cur = E.cursor
+  if E.tool == "cursor" or E.pivot == "cursor" or cur[1] ~= 0 or cur[2] ~= 0 or cur[3] ~= 0 then
+    local x, y = gizmo.proj(V, cur[1], cur[2], cur[3])
+    if x then gc:drawImage(icons.cursor, math.floor(x) - 8, math.floor(y) - 8) end
+  end
+  if E.box then
+    local b = E.box
+    local x, y, w, h = math.min(b[1], b[3]), math.min(b[2], b[4]), math.abs(b[3] - b[1]), math.abs(b[4] - b[2])
+    gc.color = Color { r = 255, g = 255, b = 255, a = 30 }
+    gc:fillRect(Rectangle(x, y, w, h))
+    gc.color = Color { r = 255, g = 255, b = 255, a = 200 }
+    gc:strokeRect(Rectangle(x, y, w, h))
+  end
+
   gc.color = Color { r = 235, g = 230, b = 240, a = 255 }
-  local tx = ox + (E.toolColW or 0) + 10
+  local tx = ox + SHELF + 8
   gc:fillText(E.cam.ortho and tr("Ortho") or tr("Persp"), tx, oy + 4)
   if o then gc:fillText(o.name, tx, oy + 4 + gc:measureText("Ag").height + 2) end
 
@@ -1352,20 +1944,21 @@ local function drawOverlays(gc, res, ox, oy, scale)
     viewcube.draw(gc, lay, hot, cx, cy, size)
   end
 
-  local th = gc:measureText("Ag").height
-  local bh = th + 8
-  local bw = 0
-  for _, t in ipairs(TOOLS) do bw = math.max(bw, gc:measureText(tr(t.text)).width + 14) end
-  E.toolColW = bw
   E.toolRects = {}
-  for i, t in ipairs(TOOLS) do
-    local rc = Rectangle(ox + 4, oy + 4 + (i - 1) * (bh + 2), bw, bh)
-    E.toolRects[i] = { x = rc.x, y = rc.y, w = rc.width, h = rc.height, id = t.id }
-    local active = E.tool == t.id
-    local hot = E.hover and E.hover[1] >= rc.x and E.hover[2] >= rc.y and E.hover[1] < rc.x + rc.width and E.hover[2] < rc.y + rc.height
-    themeRect(gc, active and "buttonset_item_pushed" or (hot and "buttonset_item_hot" or "buttonset_item_normal"), rc, 200, 192, 180)
-    gc.color = active and themeColor("button_selected_text", 255, 255, 255) or themeColor("button_normal_text", 0, 0, 0)
-    gc:fillText(tr(t.text), rc.x + 7, rc.y + 4)
+  local ty = oy + 4
+  for _, t in ipairs(TOOLS) do
+    if not t.edit or E.mode == "edit" then
+      if t.gap then ty = ty + 5 end
+      local r = { x = ox + 4, y = ty, w = 22, h = 22, id = t.id, op = t.op, tip = t.text }
+      E.toolRects[#E.toolRects + 1] = r
+      local active = E.tool == t.id
+      local hot = E.hover and inRect(E.hover[1], E.hover[2], r)
+      gc.color = active and Color { r = 71, g = 114, b = 179, a = 255 } or hot and Color { r = 90, g = 90, b = 100, a = 240 } or Color { r = 48, g = 48, b = 56, a = 230 }
+      gc:fillRect(Rectangle(r.x + 1, r.y, r.w - 2, r.h))
+      gc:fillRect(Rectangle(r.x, r.y + 1, r.w, r.h - 2))
+      gc:drawImage(icons[t.id], r.x + 3, r.y + 3)
+      ty = ty + 23
+    end
   end
 end
 
@@ -1432,6 +2025,23 @@ onPaintNow = function(ev)
   drawOverlays(gc, E.last, view.x, view.y, scale)
   drawToolbar(gc, items, tbh)
   drawStatus(gc, view.y + view.h, gc.height - (view.y + view.h))
+  if E.hover and not E.menu and not E.panel and not E.drag and not E.modal then
+    for _, list in ipairs({ E.toolRects or {}, items }) do
+      for _, r in ipairs(list) do
+        if r.tip and inRect(E.hover[1], E.hover[2], r) then
+          local key = RUN[r.id] and keyFor(r.id) or ""
+          local text = tr(r.tip) .. (key ~= "" and "  (" .. key .. ")" or "")
+          local m = gc:measureText(text)
+          local x, y = r.x + r.w + 5, r.y + 3
+          if list == items then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
+          gc.color = Color { r = 24, g = 24, b = 30, a = 240 }
+          gc:fillRect(Rectangle(x, y, m.width + 10, m.height + 6))
+          gc.color = Color { r = 235, g = 235, b = 240, a = 255 }
+          gc:fillText(text, x + 5, y + 3)
+        end
+      end
+    end
+  end
   if E.menu then drawMenu(gc) end
   if E.panel then drawPanel(gc) end
 end
@@ -1475,19 +2085,17 @@ end
 startModal = function(kind, opt)
   local o = selectedObj()
   if not o or not E.last then return false end
-  local set = nil
-  if E.mode == "edit" then
-    if fselCount() == 0 then return false end
-    set = edit.selectedVerts(o, E.fsel)
-  end
-  local mn, mx = gizmo.bounds(o.verts, set)
-  local c = { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
+  local verts, set = grabbed()
+  if not verts then return false end
+  local mn, mx = gizmo.bounds(verts, set)
+  local c = kind ~= "move" and E.pivot == "cursor" and E.cursor or { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
   local S = E.last.S
   local _, _, depth = render.toCam(S, c[1], c[2], c[3])
   local h = E.hover or { E.view.x + E.view.w / 2, E.view.y + E.view.h / 2 }
   local m = opt or {}
   m.kind, m.o, m.set, m.c, m.depth = kind, o, set, c, depth
-  m.orig = mesh.copy(o.verts)
+  m.verts = verts
+  m.orig = mesh.copy(verts)
   m.x, m.y, m.num = h[1], h[2], ""
   m.label = m.label or tr("3D: " .. kind)
   m.name = m.name or tr(({ move = "Move", scale = "Scale", rotate = "Rotate" })[kind])
@@ -1510,6 +2118,28 @@ startModal = function(kind, opt)
   E.menu, E.drag, E.hotHandle, E.msg = nil, nil, nil, nil
   repaint()
   return true
+end
+
+local function snapTo(v, step)
+  if step > 0 then return math.floor(v / step + 0.5) * step end
+  return v
+end
+
+-- one number (inset, bevel, sliding a loop cut) driven by the mouse
+startSlide = function(m)
+  m.kind = "slide"
+  m.num = ""
+  local mn, mx = gizmo.bounds(m.orig, m.verts)
+  m.c = { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
+  local _, _, depth = render.toCam(E.last.S, m.c[1], m.c[2], m.c[3])
+  m.depth = depth
+  local h = E.hover or { E.view.x + E.view.w / 2, E.view.y + E.view.h / 2 }
+  m.x, m.y = h[1], h[2]
+  m.verts = nil
+  E.modal = m
+  E.menu, E.drag, E.hotHandle, E.msg = nil, nil, nil, nil
+  ops.slide(m.P, 0)
+  repaint()
 end
 
 local function viewNow()
@@ -1541,7 +2171,7 @@ local function updateLoopCut(m)
   m.pick = { oi, fi, best }
   local c = mesh.copy(o)
   local old = #c.verts
-  edit.loopCut(c, fi, best)
+  ops.loopCuts(c, fi, best, m.count)
   m.lines = {}
   for _, nf in ipairs(c.faces) do
     for k = 1, #nf.v do
@@ -1555,19 +2185,38 @@ startLoopCut = function()
   E.mode = "edit"
   if E.tool == "paint" then E.tool = "move" end
   E.msg, E.menu, E.drag = nil, nil, nil
-  E.modal = { kind = "loopcut" }
+  E.modal = { kind = "loopcut", count = 1 }
   updateLoopCut(E.modal)
   repaint()
-end
-
-local function snapTo(v, step)
-  if step > 0 then return math.floor(v / step + 0.5) * step end
-  return v
 end
 
 local function updateModal()
   local m = E.modal
   if m.kind == "loopcut" then return updateLoopCut(m) end
+  if m.kind == "slide" then
+    local h = E.hover or { m.x, m.y }
+    local V = viewNow()
+    local t = tonumber(m.num)
+    if not t then
+      if m.along then
+        local x1, y1 = gizmo.proj(V, m.c[1], m.c[2], m.c[3])
+        local x2, y2 = gizmo.proj(V, m.c[1] + m.along[1] * 0.1, m.c[2] + m.along[2] * 0.1, m.c[3] + m.along[3] * 0.1)
+        local vx, vy = ((x2 or 0) - (x1 or 0)) * 10, ((y2 or 0) - (y1 or 0)) * 10
+        t = ((h[1] - m.x) * vx + (h[2] - m.y) * vy) / math.max(25, vx * vx + vy * vy)
+        if E.grid > 0 then t = snapTo(t, 0.05) end
+      else
+        local x, y = gizmo.proj(V, m.c[1], m.c[2], m.c[3])
+        x, y = x or m.x, y or m.y
+        local d = math.sqrt((h[1] - x) ^ 2 + (h[2] - y) ^ 2) - math.sqrt((m.x - x) ^ 2 + (m.y - y) ^ 2)
+        t = snapTo(d * m.measure * render.worldPerPixel(V.S, m.depth) / V.scale, E.grid)
+      end
+    end
+    t = math.max(m.P.min or 0, math.min(m.P.max, t))
+    ops.slide(m.P, t)
+    E.msg = string.format("%.3f%s", t, m.num ~= "" and " [" .. m.num .. "]" or "")
+    m.changed = true
+    return
+  end
   local o, c, a = m.o, m.c, m.axis
   local h = E.hover or { m.x, m.y }
   local dx, dy = h[1] - m.x, h[2] - m.y
@@ -1638,7 +2287,7 @@ local function updateModal()
   end
   for vi, q in ipairs(m.orig) do
     if not m.set or m.set[vi] then
-      local p = o.verts[vi]
+      local p = m.verts[vi]
       p[1], p[2], p[3] = move(q)
       if m.set and E.mirror and math.abs(q[1]) <= 1e-4 then p[1] = 0 end
     end
@@ -1654,11 +2303,21 @@ local function confirmModal()
   local m = E.modal
   if m.kind == "loopcut" then
     if m.pick then
-      E.modal = nil
-      E.sel, E.fsel = m.pick[1], {}
-      local n = edit.loopCut(E.model.objects[m.pick[1]], m.pick[2], m.pick[3])
-      saveModel(tr("3D: loop cut"))
-      setStatus(tr("%d faces cut", n))
+      local o = E.model.objects[m.pick[1]]
+      E.sel = m.pick[1]
+      clearSel()
+      local f = o.faces[m.pick[2]]
+      local a, b = o.verts[f.v[m.pick[3]]], o.verts[f.v[m.pick[3] % 4 + 1]]
+      local P, edges, n = ops.loopCuts(o, m.pick[2], m.pick[3], m.count)
+      if E.smode ~= "face" then
+        for _, e in ipairs(edges) do E.esel[ops.ekey(e[1], e[2])] = true end
+        syncSel("edge")
+      end
+      startSlide { label = tr("3D: loop cut"), name = tr("Loop Cut"), o = o, P = P, orig = { a, b }, along = { b[1] - a[1], b[2] - a[2], b[3] - a[3] },
+        force = true, cancel = function()
+          ops.slide(P, 0)
+          saveModel(tr("3D: loop cut"))
+        end, done = function() E.msg = tr("%d faces cut", n) end }
     end
     repaint()
     return
@@ -1666,7 +2325,7 @@ local function confirmModal()
   E.modal = nil
   if m.changed or m.force then
     if m.done then m.done() end
-    if m.kind == "scale" then refitUV(m.o) end
+    if m.kind == "scale" then for _, ob in ipairs(selObjs()) do refitUV(ob) end end
     saveModel(m.label)
   end
   repaint()
@@ -1680,7 +2339,7 @@ local function cancelModal()
     m.cancel()
   elseif m.orig then
     for vi, q in ipairs(m.orig) do
-      local p = m.o.verts[vi]
+      local p = m.verts[vi]
       p[1], p[2], p[3] = q[1], q[2], q[3]
     end
   end
@@ -1692,8 +2351,16 @@ local function modalKey(ev)
   if not k then return end
   if k == "Esc" then return cancelModal() end
   if k == "Enter" or k == "Space" then return confirmModal() end
-  if m.kind == "loopcut" then return end
-  local axis = ({ X = 1, Y = 2, Z = 3 })[k]
+  k = k:match("^Num(%d)$") or k
+  if m.kind == "loopcut" then
+    if k:match("^[1-9]$") then
+      m.count = tonumber(k)
+      updateLoopCut(m)
+      repaint()
+    end
+    return
+  end
+  local axis = m.kind ~= "slide" and ({ X = 1, Y = 2, Z = 3 })[k]
   if axis then
     if m.axisNo == axis then
       m.axisNo, m.axis = nil, m.freeAxis
@@ -1715,49 +2382,151 @@ local function modalKey(ev)
 end
 
 local function transform(kind)
-  E.tool = kind
   E.msg = nil
-  if not startModal(kind) then repaint() end
-end
-
-local function beginObjectSelect(lx, ly)
-  local fid = hitAt(lx, ly)
-  local oi = fid and fid > 0 and (fid // render.FACE_MUL) or nil
-  E.sel = oi
-  E.fsel = {}
-  E.msg = nil
-  if oi then
-    local o = E.model.objects[oi]
-    E.drag = "move"
-    E.moveOrig = mesh.copy(o.verts)
-    E.moveAcc = { 0, 0, 0 }
-    local mn, mx = mesh.bounds(o)
-    local _, _, cz = render.toCam(E.last.S, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2)
-    E.moveDepth = cz
+  if not startModal(kind) then
+    E.tool = kind
+    repaint()
   end
 end
 
-local function beginFaceSelect(lx, ly, shift)
+local function beginDrag(kind)
+  local verts, set = grabbed()
+  if not verts then return end
+  E.drag = kind
+  E.moveAll, E.moveVerts = verts, set
+  E.moveOrig = mesh.copy(verts)
+  E.moveAcc = { 0, 0, 0 }
+  local mn, mx = gizmo.bounds(verts, set)
+  local _, _, cz = render.toCam(E.last.S, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2)
+  E.moveDepth = cz
+end
+
+local function beginBox(ev)
+  E.drag = "box"
+  E.box = { ev.x, ev.y, ev.x, ev.y, add = ev.shiftKey, sub = ev.ctrlKey }
+end
+
+local function beginObjectSelect(lx, ly, ev)
+  local fid = hitAt(lx, ly)
+  local oi = fid and fid > 0 and (fid // render.FACE_MUL) or nil
+  local o = oi and E.model.objects[oi]
+  E.msg = nil
+  clearSel()
+  if not o then
+    if not ev.shiftKey and not ev.ctrlKey then selectObjs({}) end
+    return beginBox(ev)
+  end
+  local list = selObjs()
+  local had = false
+  for i, x in ipairs(list) do
+    if x == o then
+      had = true
+      if ev.shiftKey then table.remove(list, i) end
+      break
+    end
+  end
+  if ev.shiftKey then
+    if not had then list[#list + 1] = o end
+    selectObjs(list, not had and o or nil)
+    return
+  end
+  if had and #list > 1 then
+    E.collapse = o
+    selectObjs(list, o)
+  else
+    selectObjs({ o })
+  end
+  if E.tool == "select" then beginBox(ev) else beginDrag("move") end
+end
+
+-- nearest point or edge of the active object under the mouse
+local function pickElem(o, x, y)
+  local P = E.last.proj[E.sel]
+  if not P then return nil end
+  local sc, ox, oy = E.last.scale, E.view.x, E.view.y
+  local best, bd = nil, 9
+  if E.smode == "vert" then
+    local see = seenVerts(E.sel)
+    for v, p in pairs(P.scr) do
+      if E.xray or see[v] then
+        local d = math.sqrt((p[1] * sc + ox - x) ^ 2 + (p[2] * sc + oy - y) ^ 2)
+        if d < bd then best, bd = v, d end
+      end
+    end
+    return best
+  end
+  local see = seenVerts(E.sel)
+  for fi, f in ipairs(o.faces) do
+    if E.xray or P.front[fi] or o.doubleSided then
+      for k = 1, #f.v do
+        local a, b = f.v[k], f.v[k % #f.v + 1]
+        local p, q = P.scr[a], P.scr[b]
+        if p and q and (E.xray or see[a] or see[b]) then
+          local d = gizmo.segDist(x, y, p[1] * sc + ox, p[2] * sc + oy, q[1] * sc + ox, q[2] * sc + oy)
+          if d < bd then best, bd = ops.ekey(a, b), d end
+        end
+      end
+    end
+  end
+  return best
+end
+
+local function beginElemSelect(lx, ly, ev)
+  E.msg = nil
+  local o = selectedObj()
+  local hit = o and not o.hidden and pickElem(o, ev.x, ev.y)
+  if not hit then
+    local fid = hitAt(lx, ly)
+    local oi = fid and fid > 0 and fid // render.FACE_MUL
+    if oi and oi ~= E.sel then
+      clearSel()
+      selectObjs({ E.model.objects[oi] })
+      hit = pickElem(selectedObj(), ev.x, ev.y)
+    end
+  end
+  if not hit then
+    if not ev.shiftKey and not ev.ctrlKey then clearSel() end
+    return beginBox(ev)
+  end
+  local set = E.smode == "vert" and E.vsel or E.esel
+  if ev.shiftKey then
+    set[hit] = not set[hit] or nil
+    syncSel()
+    return
+  end
+  if not set[hit] then
+    if E.smode == "vert" then E.vsel = { [hit] = true } else E.esel = { [hit] = true } end
+    syncSel()
+  end
+  if E.tool == "select" then beginBox(ev) E.box.keep = true end
+end
+
+local function beginFaceSelect(lx, ly, ev)
   local fid = hitAt(lx, ly)
   E.msg = nil
   if not fid or fid == 0 then
-    if not shift then E.fsel = {} end
-    return
+    if not ev.shiftKey and not ev.ctrlKey then clearSel() end
+    return beginBox(ev)
   end
   local oi, fi = fid // render.FACE_MUL, fid % render.FACE_MUL
   if oi ~= E.sel then
-    E.sel = oi
-    E.fsel = {}
+    clearSel()
+    selectObjs({ E.model.objects[oi] })
   end
-  if shift then
-    if E.fsel[fi] then E.fsel[fi] = nil else E.fsel[fi] = true end
-    return
+  if ev.shiftKey then
+    E.fsel[fi] = not E.fsel[fi] or nil
+  elseif not E.fsel[fi] then
+    E.fsel = { [fi] = true }
   end
-  if not E.fsel[fi] then E.fsel = { [fi] = true } end
-  local o = E.model.objects[oi]
-  local vs = edit.selectedVerts(o, E.fsel)
-  E.drag = "emove"
-  E.moveVerts = vs
+  syncSel()
+  if not ev.shiftKey and E.tool == "select" then beginBox(ev) E.box.keep = true end
+end
+
+local function beginElemDrag()
+  local o = selectedObj()
+  local vs = o and selVerts(o)
+  if not vs then return end
+  beginDrag("emove")
   E.mirrorMap = nil
   if E.mirror then
     local mm = {}
@@ -1773,11 +2542,99 @@ local function beginFaceSelect(lx, ly, shift)
     end
     E.mirrorMap = mm
   end
-  E.moveOrig = mesh.copy(o.verts)
-  E.moveAcc = { 0, 0, 0 }
-  local cx, cy, cz = edit.centroid(o, vs)
-  local _, _, d = render.toCam(E.last.S, cx, cy, cz)
-  E.moveDepth = d
+end
+
+local function finishBox(ev)
+  local b = E.box
+  E.box = nil
+  local x0, y0, x1, y1 = math.min(b[1], b[3]), math.min(b[2], b[4]), math.max(b[1], b[3]), math.max(b[2], b[4])
+  if x1 - x0 < 4 and y1 - y0 < 4 then return end
+  local res = E.last
+  local sc, ox, oy = res.scale, E.view.x, E.view.y
+  local function inside(p) return p and p[1] * sc + ox >= x0 and p[1] * sc + ox <= x1 and p[2] * sc + oy >= y0 and p[2] * sc + oy <= y1 end
+  if E.mode ~= "edit" then
+    local hit, list = {}, {}
+    for y = math.max(0, (y0 - oy) // sc), math.min(res.H - 1, (y1 - oy) // sc) do
+      for x = math.max(0, (x0 - ox) // sc), math.min(res.W - 1, (x1 - ox) // sc) do
+        local f = res.fid[y * res.W + x + 1]
+        if f > 0 then hit[f // render.FACE_MUL] = true end
+      end
+    end
+    local now = {}
+    if b.add or b.sub then for _, o in ipairs(selObjs()) do now[o] = true end end
+    for oi, o in ipairs(E.model.objects) do
+      if hit[oi] then now[o] = not b.sub or nil end
+      if now[o] then list[#list + 1] = o end
+    end
+    return selectObjs(list)
+  end
+  local o = selectedObj()
+  local P = o and res.proj[E.sel]
+  if not P then return end
+  if not b.add and not b.sub then clearSel() end
+  local value = not b.sub or nil
+  local see = seenVerts(E.sel)
+  if E.smode == "vert" then
+    for v, p in pairs(P.scr) do if (E.xray or see[v]) and inside(p) then E.vsel[v] = value end end
+  else
+    for fi, f in ipairs(o.faces) do
+      if E.xray or P.front[fi] or o.doubleSided then
+        local n, cx, cy, ok = #f.v, 0, 0, true
+        for k = 1, n do
+          local p, q = P.scr[f.v[k]], P.scr[f.v[k % n + 1]]
+          if not p then ok = false break end
+          cx, cy = cx + p[1] / n, cy + p[2] / n
+          if E.smode == "edge" and inside(p) and inside(q) then E.esel[ops.ekey(f.v[k], f.v[k % n + 1])] = value end
+        end
+        if E.smode == "face" and ok and inside({ cx, cy }) then
+          local i = math.floor(cy) * res.W + math.floor(cx) + 1
+          if E.xray or res.fid[i] == E.sel * render.FACE_MUL + fi then E.fsel[fi] = value end
+        end
+      end
+    end
+  end
+  syncSel()
+end
+
+-- Alt+click: the whole loop
+local function loopSelect(x, y, add)
+  local o = selectedObj()
+  if E.mode ~= "edit" or not o then return end
+  local keep = E.smode
+  E.smode = "edge"
+  local key = pickElem(o, x, y)
+  E.smode = keep
+  if not key then return end
+  if not add then clearSel() end
+  if keep == "face" then
+    local fid = hitAt(x - E.view.x, y - E.view.y)
+    local ent = ops.edgeFaces(o)[key]
+    local e = ent[1]
+    for _, c in ipairs(ent) do if fid and fid % render.FACE_MUL == c[1] then e = c end end
+    for fi in pairs(ops.faceLoop(o, e[1], e[2])) do E.fsel[fi] = true end
+    syncSel("face")
+  else
+    for k in pairs(ops.edgeLoop(o, key)) do E.esel[k] = true end
+    syncSel("edge")
+  end
+end
+
+local function placeCursor(lx, ly)
+  local res = E.last
+  local ox, oy, oz, dx, dy, dz = render.ray(res.S, lx / res.scale, ly / res.scale)
+  local hit = pick.raycast(E.model, ox, oy, oz, dx, dy, dz)
+  local p = hit and { hit.x, hit.y, hit.z }
+  if not p and math.abs(dy) > 1e-6 and -oy / dy > 0 then
+    local t = -oy / dy
+    p = { ox + dx * t, 0, oz + dz * t }
+  end
+  if not p then return end
+  for k = 1, 3 do
+    if E.grid > 0 then p[k] = math.floor(p[k] / E.grid + 0.5) * E.grid end
+    if p[k] == 0 then p[k] = 0.0 end
+  end
+  E.cursor = p
+  E.msg = string.format("X %.3f  Y %.3f  Z %.3f", p[1], p[2], p[3])
 end
 
 local function onMouseDown(ev)
@@ -1825,8 +2682,15 @@ local function onMouseDown(ev)
     return
   end
   for _, r in ipairs(E.toolRects or {}) do
-    if ev.x >= r.x and ev.y >= r.y and ev.x < r.x + r.w and ev.y < r.y + r.h then
-      setTool(r.id)
+    if inRect(ev.x, ev.y, r) then
+      if r.op then
+        later(function()
+          r.op()
+          if E.modal and E.modal.x then E.modal.arm = true end
+        end)
+      else
+        setTool(r.id)
+      end
       return
     end
   end
@@ -1849,8 +2713,8 @@ local function onMouseDown(ev)
     if h then
       local hi
       for k, hh in ipairs(E.gizmo.handles) do if hh == h then hi = k end end
-      local o = selectedObj()
-      E.gdrag = gizmo.begin(E.gizmo, h, o.verts, E.gizmoSet, E.gzView, ev.x, ev.y)
+      E.gverts = grabbed()
+      E.gdrag = gizmo.begin(E.gizmo, h, E.gverts, E.gizmoSet, E.gzView, ev.x, ev.y)
       E.gdrag.hi = hi
       E.gdrag.kind = E.gizmo.kind
       E.drag = "gizmo"
@@ -1870,11 +2734,13 @@ local function onMouseDown(ev)
     E.drag = "paint"
     E.lastPaint = {}
     paintAt(lx, ly, true)
+  elseif tm == "cursor" then
+    placeCursor(lx, ly)
   elseif E.mode == "edit" then
-    beginFaceSelect(lx, ly, ev.shiftKey)
-    if E.tool ~= "move" and E.drag == "emove" then E.drag = nil end
+    if E.smode == "face" then beginFaceSelect(lx, ly, ev) else beginElemSelect(lx, ly, ev) end
+    if E.tool == "move" and not E.drag and not ev.shiftKey then beginElemDrag() end
   else
-    beginObjectSelect(lx, ly)
+    beginObjectSelect(lx, ly, ev)
     if E.tool ~= "move" and E.drag == "move" then E.drag = nil end
   end
   repaint()
@@ -1884,14 +2750,28 @@ local function onMouseMove(ev)
   if not spriteAlive(E.sprite) or not E.view then return end
   E.hover = { ev.x, ev.y }
   if E.modal then
+    local m = E.modal
+    -- started from a button: measure from where the mouse enters the view
+    if m.arm then
+      if inView(ev.x, ev.y) and ev.x > E.view.x + SHELF + 4 then
+        m.arm = nil
+        m.x, m.y = ev.x, ev.y
+      end
+      return
+    end
     updateModal()
     repaint()
     return
   end
+  if E.drag == "box" then
+    E.box[3], E.box[4] = ev.x, ev.y
+    E.moved = true
+    E.dlg:repaint()
+    return
+  end
   if E.drag == "gizmo" then
-    local o = selectedObj()
-    if o and E.gdrag then
-      E.msg = gizmo.update(E.gdrag, o.verts, ev.x, ev.y, E.grid)
+    if E.gverts and E.gdrag then
+      E.msg = gizmo.update(E.gdrag, E.gverts, ev.x, ev.y, E.grid)
       E.moved = true
     end
     repaint()
@@ -1961,7 +2841,7 @@ local function onMouseMove(ev)
     local sx, sy, sz = snap(a[1]), snap(a[2]), snap(a[3])
     local only = E.drag == "emove" and E.moveVerts or nil
     local mm = E.drag == "emove" and E.mirrorMap or nil
-    for i, p in ipairs(o.verts) do
+    for i, p in ipairs(E.moveAll) do
       local q = E.moveOrig[i]
       if not only or only[i] then
         local mx = (E.mirror and only and math.abs(q[1]) <= 1e-4) and 0 or sx
@@ -1976,6 +2856,29 @@ end
 
 local function onMouseUp(ev)
   if E.modal then return end
+  local still = math.abs(ev.x - (E.downX or ev.x)) + math.abs(ev.y - (E.downY or ev.y)) < 3
+  if E.drag == "box" then
+    E.drag = nil
+    if E.collapse and still then selectObjs({ E.collapse }) end
+    E.collapse = nil
+    finishBox(ev)
+    repaint()
+    return
+  end
+  if E.drag == "move" and E.collapse and still then selectObjs({ E.collapse }) end
+  E.collapse = nil
+  if E.drag == "orbit" and E.downButton == MouseButton.LEFT and still then
+    E.drag = nil
+    loopSelect(ev.x, ev.y, ev.shiftKey)
+    repaint()
+    return
+  end
+  if E.drag == "pan" and E.downButton == MouseButton.RIGHT and still then
+    E.drag = nil
+    placeCursor(ev.x - E.view.x, ev.y - E.view.y)
+    repaint()
+    return
+  end
   if E.drag == "orbit" and E.downButton == MouseButton.RIGHT and math.abs(ev.x - E.downX) + math.abs(ev.y - E.downY) < 3 then
     E.drag = nil
     openMenuAtMouse(selectedObj() and menuModel() or menuAdd())
@@ -1985,7 +2888,7 @@ local function onMouseUp(ev)
     local kind = E.gdrag.kind
     local o = selectedObj()
     local note = ""
-    if kind == "scale" and o and refitUV(o) then note = tr(" (unwrapped for the new size)") end
+    if kind == "scale" and o and #selObjs() == 1 and refitUV(o) then note = tr(" (unwrapped for the new size)") end
     saveModel(tr(({ move = "3D: move", scale = "3D: scale", rotate = "3D: rotate" })[kind] or "3D: edit"))
     E.msg = (E.msg or "") .. note
   end
@@ -1999,6 +2902,12 @@ end
 
 local function onWheel(ev)
   local d = ev.deltaY or 0
+  if E.modal and E.modal.kind == "loopcut" then
+    E.modal.count = math.max(1, math.min(9, E.modal.count + (d < 0 and 1 or -1)))
+    updateLoopCut(E.modal)
+    repaint()
+    return
+  end
   E.cam.dist = math.max(0.1, math.min(60, E.cam.dist * (1.12 ^ d)))
   repaint()
 end
@@ -2020,7 +2929,22 @@ RUN.mode = toggleMode
 RUN.extrude = doExtrude
 RUN.loopcut = startLoopCut
 RUN.delete = function() if E.mode == "edit" then doDeleteFaces() else doDeleteObject() end end
-RUN.all = selectAllFaces
+RUN.all = selectAll
+RUN.none = selectNone
+RUN.invert = selectInvert
+RUN.linked = selectLinked
+RUN.select = function() setTool("select") end
+RUN.vert = function() setSelectMode("vert") end
+RUN.edge = function() setSelectMode("edge") end
+RUN.face = function() setSelectMode("face") end
+RUN.inset = doInset
+RUN.bevel = doBevel
+RUN.merge = doMergeVerts
+RUN.fill = doFill
+RUN.separate = doSeparate
+RUN.hide = doHide
+RUN.unhide = doUnhide
+RUN.xray = function() E.xray = not E.xray end
 RUN.duplicate = doDuplicate
 RUN.copy = doCopy
 RUN.paste = doPaste
@@ -2076,7 +3000,7 @@ local function bindSprite(spr)
   if E.sprite and E.sprListener then pcall(function() E.sprite.events:off(E.sprListener) end) end
   E.sprite = spr
   E.sel = nil
-  E.fsel = {}
+  clearSel()
   loadModel(spr)
   E.texDirty = true
   E.sprListener = spr.events:on("change", function()
@@ -2100,7 +3024,7 @@ local function openEditor(plugin)
     E.dlg:close()
   end
   E = {
-    mode = "object", tool = "move", scale = 3, light = true, grid = 1 / 16, fsel = {}, lastPaint = {}, mirror = false,
+    mode = "object", tool = "move", scale = 3, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false,
     cam = render.newCamera(),
   }
   bindSprite(spr)
@@ -2110,7 +3034,7 @@ local function openEditor(plugin)
     onclose = function() closeEditor() end,
   }
   E.dlg = dlg
-  dlg:canvas { id = "view", width = 480, height = 330, hexpand = true, vexpand = true,
+  dlg:canvas { id = "view", width = 600, height = 380, hexpand = true, vexpand = true,
     onpaint = onPaint, onmousedown = onMouseDown, onmousemove = onMouseMove,
     onmouseup = onMouseUp, onwheel = onWheel, onkeydown = onKeyDown }
 

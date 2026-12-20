@@ -62,6 +62,67 @@ function M.addCylinder(model, segs, r, height)
   return addObject(model, tr("Cylinder"), verts, faces)
 end
 
+function M.addCone(model, segs, r, height)
+  segs, r, height = segs or 8, r or 0.5, height or 1
+  local verts, faces, bottom = {}, {}, {}
+  for i = 0, segs - 1 do
+    local a = (i + 0.5) / segs * math.pi * 2
+    verts[#verts + 1] = { r * math.cos(a), 0, -r * math.sin(a) }
+  end
+  verts[#verts + 1] = { 0, height, 0 }
+  for i = 1, segs do
+    faces[#faces + 1] = { v = { i, i % segs + 1, segs + 1 } }
+    bottom[i] = segs - i + 1
+  end
+  faces[#faces + 1] = { v = bottom }
+  return addObject(model, tr("Cone"), verts, faces)
+end
+
+function M.addSphere(model, segs, rings, r)
+  segs, rings, r = segs or 8, rings or 6, r or 0.5
+  local verts, faces = {}, {}
+  for j = 1, rings - 1 do
+    local b = j / rings * math.pi
+    for i = 0, segs - 1 do
+      local a = (i + 0.5) / segs * math.pi * 2
+      verts[#verts + 1] = { r * math.sin(b) * math.cos(a), r - r * math.cos(b), -r * math.sin(b) * math.sin(a) }
+    end
+  end
+  local low, high = #verts + 1, #verts + 2
+  verts[low], verts[high] = { 0, 0, 0 }, { 0, 2 * r, 0 }
+  local top = (rings - 2) * segs
+  for i = 1, segs do
+    local n = i % segs + 1
+    faces[#faces + 1] = { v = { n, i, low } }
+    for j = 0, rings - 3 do
+      local a = j * segs
+      faces[#faces + 1] = { v = { a + i, a + n, a + segs + n, a + segs + i } }
+    end
+    faces[#faces + 1] = { v = { top + i, top + n, high } }
+  end
+  return addObject(model, tr("Sphere"), verts, faces)
+end
+
+function M.addTorus(model, segs, sides, R, r)
+  segs, sides, R, r = segs or 10, sides or 6, R or 0.35, r or 0.15
+  local verts, faces = {}, {}
+  for i = 0, segs - 1 do
+    local a = i / segs * math.pi * 2
+    for j = 0, sides - 1 do
+      local b = (j + 0.5) / sides * math.pi * 2
+      local d = R + r * math.cos(b)
+      verts[#verts + 1] = { d * math.cos(a), r + r * math.sin(b), -d * math.sin(a) }
+    end
+  end
+  for i = 0, segs - 1 do
+    for j = 0, sides - 1 do
+      local i2, j2 = (i + 1) % segs, (j + 1) % sides
+      faces[#faces + 1] = { v = { i * sides + j + 1, i2 * sides + j + 1, i2 * sides + j2 + 1, i * sides + j2 + 1 } }
+    end
+  end
+  return addObject(model, tr("Torus"), verts, faces)
+end
+
 function M.counts(model)
   local nv, nf = 0, 0
   for _, o in ipairs(model.objects) do

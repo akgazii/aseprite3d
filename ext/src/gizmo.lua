@@ -67,7 +67,7 @@ function G.boxEdges(V, mn, mx)
   return out
 end
 
-function G.build(kind, verts, set, V)
+function G.build(kind, verts, set, V, pivot)
   local mn, mx = G.bounds(verts, set)
   if not mn then return nil end
   local c = { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
@@ -100,6 +100,10 @@ function G.build(kind, verts, set, V)
   else
     local ext = math.max(mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3])
     local r = math.max(0.25, ext * 0.6)
+    if pivot then
+      c = { pivot[1], pivot[2], pivot[3] }
+      gz.c = c
+    end
     for a = 1, 3 do
       local u = { axisVec(a % 3 + 1) }
       local w = { axisVec((a + 1) % 3 + 1) }

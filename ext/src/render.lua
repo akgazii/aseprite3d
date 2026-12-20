@@ -276,6 +276,10 @@ function R.render(model, cam, W, H, tex, opts)
   local proj = {}
   for oi, obj in ipairs(model.objects) do
     local camv, scr = {}, {}
+    if obj.hidden then
+      proj[oi] = { scr = {}, front = {} }
+      goto skip
+    end
     for vi, p in ipairs(obj.verts) do
       local x, y, z = R.toCam(S, p[1], p[2], p[3])
       camv[vi] = { x, y, z }
@@ -313,6 +317,7 @@ function R.render(model, cam, W, H, tex, opts)
         drawPoly(ctx, S, pts, oi * R.FACE_MUL + fi, shade, false)
       end
     end
+    ::skip::
   end
 
   return { W = W, H = H, bytes = table.concat(col), fid = fid, texel = texel, S = S, proj = proj }
