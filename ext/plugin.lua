@@ -191,8 +191,8 @@ local function hitAt(x, y)
   if not res then return nil end
   local px, py = math.floor(x / res.scale), math.floor(y / res.scale)
   if px < 0 or py < 0 or px >= res.W or py >= res.H then return nil end
-  local i = py * res.W + px + 1
-  return res.fid[i], res.texel[i], px, py
+  local fid, texel = render.at(res, px, py)
+  return fid, texel, px, py
 end
 
 local function selectedObj()
@@ -1422,7 +1422,7 @@ local function menuView()
     { sep = true },
   }
   for s = 1, 6 do
-    items[#items + 1] = { text = tr("Pixel Size %d", s), check = E.scale == s, action = function() E.scale = s end }
+    items[#items + 1] = { text = tr("Pixel Size %d", s), check = E.scale == s, action = function() E.scale, prefs.scale = s, s end }
   end
   items[#items + 1] = { sep = true }
   for _, l in ipairs(lang.list) do
@@ -1757,7 +1757,7 @@ local function visibleVerts(res, oi)
     local cx, cy = math.floor(p[1]), math.floor(p[2])
     for y = math.max(0, cy - 2), math.min(res.H - 1, cy + 2) do
       for x = math.max(0, cx - 2), math.min(res.W - 1, cx + 2) do
-        if near[v] and near[v][res.fid[y * res.W + x + 1]] then out[v] = true end
+        if near[v] and near[v][(render.at(res, x, y))] then out[v] = true end
       end
     end
   end
@@ -2083,6 +2083,35 @@ local function onPaint(ev)
   end
 end
 
+-- Everything the picture of the model depends on, except the texture.
+-- Selecting, menus and tools ask for a repaint too, they don't need a new picture.
+local function pictureChanged(model, W, H)
+  local c = E.cam
+  local old, new = E.picture or {}, { W, H, c.tx, c.ty, c.tz, c.yaw, c.pitch, c.dist, c.fov, c.ortho, E.light or false, E.cutout or false }
+  local n = #new
+  for _, o in ipairs(model.objects) do
+    new[n + 1], new[n + 2], new[n + 3], new[n + 4] = o.hidden or false, o.doubleSided or false, #o.verts, #o.faces
+    n = n + 4
+    for _, p in ipairs(o.verts) do
+      new[n + 1], new[n + 2], new[n + 3] = p[1], p[2], p[3]
+      n = n + 3
+    end
+    for _, f in ipairs(o.faces) do
+      n = n + 1
+      new[n] = #f.v
+      for k, v in ipairs(f.v) do
+        local q = f.uv and f.uv[k]
+        new[n + 1], new[n + 2], new[n + 3] = v, q and q[1] or false, q and q[2] or false
+        n = n + 3
+      end
+    end
+  end
+  E.picture = new
+  if #old ~= n then return true end
+  for i = 1, n do if old[i] ~= new[i] then return true end end
+  return false
+end
+
 local MOVING = { tl = true, orbit = true, pan = true, zoom = true, move = true, emove = true, gizmo = true }
 
 onPaintNow = function(ev)
@@ -2113,21 +2142,45 @@ onPaintNow = function(ev)
     E.dirty3d = true
   end
   if E.dirty3d or not E.last or E.last.W ~= W or E.last.H ~= H then
-    local t0 = os.clock()
     E.posed, E.posedW = nil, nil
     if timeline.posing() then E.posed, E.posedW = anim.posed(E.model, timeline.clip(), E.frame, E.tmp) end
+    local shown = E.posed or E.model
+    local texels = E.tex.changed
+    E.tex.changed = {}
+    local moved = pictureChanged(shown, W, H)
+    -- no list: the texture is new or has another size
+    if not moved and E.last and texels and not (E.cutout and next(texels)) then
+      E.last.scale = scale
+      if next(texels) and E.lastImg then
+        local img, x, y = render.recolor(E.last, shown, E.tex, texels)
+        if img then E.lastImg:drawImage(img, Point(x, y)) end
+      end
+      E.dirty3d = false
+    end
+  end
+  if E.dirty3d or not E.last then
+    local t0 = os.clock()
     local res = render.render(E.posed or E.model, E.cam, W, H, E.tex, { light = E.light, cutout = E.cutout })
     res.scale = scale
     E.last = res
+    E.lastImg = nil
+    if res.w > 0 then
+      E.lastImg = Image(res.w, res.h, ColorMode.RGB)
+      E.lastImg.bytes = res.bytes
+    end
+    local c = E.cam
+    local key = table.concat({ W, H, c.tx, c.ty, c.tz, c.yaw, c.pitch, c.dist, c.fov, tostring(c.ortho) }, " ")
+    if key ~= E.bgKey then E.bgKey, E.bgImg = key, render.background(c, W, H) end
     E.cost = (os.clock() - t0) / (W * H)
-    local img = Image(W, H, ColorMode.RGB)
-    img.bytes = res.bytes
-    E.lastImg = img
     E.dirty3d = false
   end
   gc.color = Color { r = render.BG[1], g = render.BG[2], b = render.BG[3], a = 255 }
   gc:fillRect(Rectangle(view.x, view.y, view.w, view.h))
-  gc:drawImage(E.lastImg, Rectangle(0, 0, W, H), Rectangle(view.x, view.y, W * scale, H * scale))
+  gc:drawImage(E.bgImg, Rectangle(0, 0, W, H), Rectangle(view.x, view.y, W * scale, H * scale))
+  if E.lastImg then
+    local l = E.last
+    gc:drawImage(E.lastImg, Rectangle(0, 0, l.w, l.h), Rectangle(view.x + l.x * scale, view.y + l.y * scale, l.w * scale, l.h * scale))
+  end
   drawOverlays(gc, E.last, view.x, view.y, scale)
   drawToolbar(gc, items, tbh)
   if E.anim then timeline.draw(gc, view.y + view.h, tlh, rows) else E.tlRect, E.tlButtons = nil, nil end
@@ -2673,7 +2726,7 @@ local function finishBox(ev)
     local hit, list = {}, {}
     for y = math.max(0, (y0 - oy) // sc), math.min(res.H - 1, (y1 - oy) // sc) do
       for x = math.max(0, (x0 - ox) // sc), math.min(res.W - 1, (x1 - ox) // sc) do
-        local f = res.fid[y * res.W + x + 1]
+        local f = render.at(res, x, y)
         if f > 0 then hit[f // render.FACE_MUL] = true end
       end
     end
@@ -2704,8 +2757,7 @@ local function finishBox(ev)
           if E.smode == "edge" and inside(p) and inside(q) then E.esel[ops.ekey(f.v[k], f.v[k % n + 1])] = value end
         end
         if E.smode == "face" and ok and inside({ cx, cy }) then
-          local i = math.floor(cy) * res.W + math.floor(cx) + 1
-          if E.xray or res.fid[i] == E.sel * render.FACE_MUL + fi then E.fsel[fi] = value end
+          if E.xray or render.at(res, math.floor(cx), math.floor(cy)) == E.sel * render.FACE_MUL + fi then E.fsel[fi] = value end
         end
       end
     end
@@ -3179,7 +3231,7 @@ local function openEditor(plugin)
     E.dlg:close()
   end
   E = {
-    mode = "object", tool = "move", scale = 3, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false,
+    mode = "object", tool = "move", scale = prefs.scale or 1, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false,
     cam = render.newCamera(),
   }
   bindSprite(spr)
