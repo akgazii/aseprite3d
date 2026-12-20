@@ -126,6 +126,8 @@ local function segDist(px, py, x1, y1, x2, y2)
   return math.sqrt(qx * qx + qy * qy)
 end
 
+G.segDist = segDist
+
 function G.hit(gz, x, y)
   if not gz then return nil end
   local best, bd = nil, 7

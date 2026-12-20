@@ -21,6 +21,7 @@ to switch between english and turkish click the flags at the bottom left, or use
 - paint with pencil, spray, eraser, bucket etc, right on the model
 - move / scale / rotate with handles, snaps to a grid
 - edit mode with extrude, loop cut and delete faces
+- blender style shortcuts, and you can change them
 - uvs are made automatically and line up with the pixels
 - mirror painting
 - copy a part from one sprite and paste it in another, the paint comes with it
@@ -31,12 +32,20 @@ to switch between english and turkish click the flags at the bottom left, or use
 
 ## keys
 
-- right mouse: orbit, shift + right mouse or middle mouse: pan, wheel: zoom
-- B paint, G move, S scale, R rotate
+works like blender. press G, R or S and move the mouse, X / Y / Z locks it to an axis, or just type a number. click to confirm, right click or Esc to cancel.
+
+- G move, R rotate, S scale, B paint
 - Tab object / edit mode
-- E extrude, X delete, A select all faces, D duplicate
-- U unwrap, M mirror, F frame all, 5 perspective / ortho
-- F2 rename, Ctrl+C / Ctrl+V copy and paste
+- E extrude, Ctrl+R loop cut, X delete, A select all faces
+- Shift+D duplicate, Shift+A add, Ctrl+J join, F2 rename, Ctrl+C / Ctrl+V
+- 1 front, 3 right, 7 top (with Ctrl the other side), 5 perspective / ortho, F frame all
+- U unwrap, M mirror, Ctrl+Space fullscreen
+- middle or right mouse: orbit, with Shift: pan, with Ctrl or the wheel: zoom
+- right click: menu
+
+you can change all of them in File > Keyboard Shortcuts.
+
+![shortcuts](screenshots/shortcuts.png)
 
 click a side of the cube at the top right to look from that side.
 

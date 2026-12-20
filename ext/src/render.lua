@@ -77,18 +77,52 @@ function R.ray(S, sx, sy)
   return S.ex, S.ey, S.ez, dx / l, dy / l, dz / l
 end
 
-function R.decodeImage(img)
+local unpack16 = "<" .. ("I4"):rep(16)
+
+-- P[i] = 0xAABBGGRR. Pass the previous result to only decode the rows that changed.
+function R.decodeImage(img, prev)
   local w, h = img.width, img.height
   local b = img.bytes
-  local TR, TG, TB, TA = {}, {}, {}, {}
-  local byte = string.byte
-  local j = 1
-  for i = 1, w * h do
-    local r, g, bl, a = byte(b, j, j + 3)
-    TR[i], TG[i], TB[i], TA[i] = r, g, bl, a
-    j = j + 4
+  local same = prev and prev.w == w and prev.h == h
+  if same and prev.bytes == b then return prev end
+  local P = same and prev.P or {}
+  local unpack = string.unpack
+  local stride = w * 4
+  for y = 0, h - 1 do
+    local from = y * stride + 1
+    if not same or b:sub(from, from + stride - 1) ~= prev.bytes:sub(from, from + stride - 1) then
+      local i, last = y * w + 1, y * w + w
+      local j = from
+      while i + 15 <= last do
+        P[i], P[i + 1], P[i + 2], P[i + 3], P[i + 4], P[i + 5], P[i + 6], P[i + 7],
+        P[i + 8], P[i + 9], P[i + 10], P[i + 11], P[i + 12], P[i + 13], P[i + 14], P[i + 15] = unpack(unpack16, b, j)
+        i, j = i + 16, j + 64
+      end
+      while i <= last do
+        P[i] = unpack("<I4", b, j)
+        i, j = i + 1, j + 4
+      end
+    end
   end
-  return { w = w, h = h, R = TR, G = TG, B = TB, A = TA }
+  return { w = w, h = h, P = P, bytes = b }
+end
+
+local function rgbString(r, g, b) return string.char(r, g, b, 255) end
+
+-- pixel value -> shaded RGBA string, one table per shade
+local shadeCache, shadeCount = {}, 0
+local function shadeTable(shade)
+  local t = shadeCache[shade]
+  if t then return t end
+  if shadeCount > 64 then shadeCache, shadeCount = {}, 0 end
+  t = setmetatable({}, { __index = function(self, p)
+    local s = rgbString(floor((p & 255) * shade), floor(((p >> 8) & 255) * shade), floor(((p >> 16) & 255) * shade))
+    self[p] = s
+    return s
+  end })
+  shadeCache[shade] = t
+  shadeCount = shadeCount + 1
+  return t
 end
 
 local function rasterTri(ctx, a, b, c, fidv, shade, floorMode)
@@ -103,60 +137,65 @@ local function rasterTri(ctx, a, b, c, fidv, shade, floorMode)
   if minx > maxx or miny > maxy then return end
   local inv = 1 / area
   local dl0, dl1 = (y1 - y2) * inv, (y2 - y0) * inv
+  local dl2 = -dl0 - dl1
   local k0, k1, k2 = a[3], b[3], c[3]
   local q0, q1, q2 = a[4], b[4], c[4]
   local uq0, uq1, uq2 = a[5] * q0, b[5] * q1, c[5] * q2
   local vq0, vq1, vq2 = a[6] * q0, b[6] * q1, c[6] * q2
+  -- everything is linear along a row, so step instead of recomputing
+  local dk = dl0 * k0 + dl1 * k1 + dl2 * k2
+  local dq = dl0 * q0 + dl1 * q1 + dl2 * q2
+  local du = dl0 * uq0 + dl1 * uq1 + dl2 * uq2
+  local dv = dl0 * vq0 + dl1 * vq1 + dl2 * vq2
   local zb, col, fid, texel = ctx.zb, ctx.col, ctx.fid, ctx.texel
   local eps = -1e-7
   local tex = ctx.tex
-  local tw, th = tex.w, tex.h
-  local TR, TG, TB, TA = tex.R, tex.G, tex.B, tex.A
+  local tw, th, P = tex.w, tex.h, tex.P
+  local colors = shadeTable(shade)
+  local gray = rgbString(floor(166 * shade), floor(166 * shade), floor(174 * shade))
   local fa, fb = ctx.floorA, ctx.floorB
   local cell = R.FLOOR_CELL
   local cutout = ctx.cutout
+  local cx = minx + 0.5
   for py = miny, maxy do
     local cy = py + 0.5
-    local cx = minx + 0.5
     local l0 = ((x1 - cx) * (y2 - cy) - (x2 - cx) * (y1 - cy)) * inv
     local l1 = ((x2 - cx) * (y0 - cy) - (x0 - cx) * (y2 - cy)) * inv
-    local row = py * W + 1
-    for px = minx, maxx do
-      local l2 = 1 - l0 - l1
-      if l0 >= eps and l1 >= eps and l2 >= eps then
-        local i = row + px
-        local k = l0 * k0 + l1 * k1 + l2 * k2
-        if k > zb[i] then
-          local q = l0 * q0 + l1 * q1 + l2 * q2
-          local u = (l0 * uq0 + l1 * uq1 + l2 * uq2) / q
-          local v = (l0 * vq0 + l1 * vq1 + l2 * vq2) / q
-          if floorMode then
-            zb[i] = k
-            col[i] = ((floor(u / cell) + floor(v / cell)) % 2 == 0) and fa or fb
-            fid[i] = 0
-            texel[i] = -1
-          else
-            local tx, ty = floor(u), floor(v)
+    local l2 = 1 - l0 - l1
+    local from, to = 0, maxx - minx
+    if dl0 > 0 then from = max(from, ceil((eps - l0) / dl0)) elseif dl0 < 0 then to = min(to, floor((eps - l0) / dl0)) elseif l0 < eps then to = -1 end
+    if dl1 > 0 then from = max(from, ceil((eps - l1) / dl1)) elseif dl1 < 0 then to = min(to, floor((eps - l1) / dl1)) elseif l1 < eps then to = -1 end
+    if dl2 > 0 then from = max(from, ceil((eps - l2) / dl2)) elseif dl2 < 0 then to = min(to, floor((eps - l2) / dl2)) elseif l2 < eps then to = -1 end
+    if from <= to then
+      l0, l1, l2 = l0 + dl0 * from, l1 + dl1 * from, l2 + dl2 * from
+      local k = l0 * k0 + l1 * k1 + l2 * k2
+      local q = l0 * q0 + l1 * q1 + l2 * q2
+      local uq = l0 * uq0 + l1 * uq1 + l2 * uq2
+      local vq = l0 * vq0 + l1 * vq1 + l2 * vq2
+      local row = py * W + 1 + minx
+      if floorMode then
+        for i = row + from, row + to do
+          local w = 1 / (q * cell)
+          col[i] = ((uq * w) // 1 + (vq * w) // 1) % 2 == 0 and fa or fb
+          q, uq, vq = q + dq, uq + du, vq + dv
+        end
+      else
+        for i = row + from, row + to do
+          if k > zb[i] then
+            local tx, ty = uq / q // 1 | 0, vq / q // 1 | 0
             if tx < 0 then tx = 0 elseif tx >= tw then tx = tw - 1 end
             if ty < 0 then ty = 0 elseif ty >= th then ty = th - 1 end
-            local ti = ty * tw + tx + 1
-            if TA[ti] >= 128 then
-              zb[i] = k
-              col[i] = (floor(TR[ti] * shade) << 16) | (floor(TG[ti] * shade) << 8) | floor(TB[ti] * shade)
-              fid[i] = fidv
-              texel[i] = ti - 1
+            local ti = ty * tw + tx
+            local p = P[ti + 1]
+            if p >= 0x80000000 then
+              zb[i], col[i], fid[i], texel[i] = k, colors[p], fidv, ti
             elseif not cutout then
-              local gs = floor(166 * shade)
-              zb[i] = k
-              col[i] = (gs << 16) | (gs << 8) | floor(174 * shade)
-              fid[i] = fidv
-              texel[i] = ti - 1
+              zb[i], col[i], fid[i], texel[i] = k, gray, fidv, ti
             end
           end
+          k, q, uq, vq = k + dk, q + dq, uq + du, vq + dv
         end
       end
-      l0 = l0 + dl0
-      l1 = l1 + dl1
     end
   end
 end
@@ -193,23 +232,28 @@ local function drawPoly(ctx, S, pts, fidv, shade, floorMode)
   end
 end
 
-local function packRGB(c) return (c[1] << 16) | (c[2] << 8) | c[3] end
+local function packRGB(c) return rgbString(c[1], c[2], c[3]) end
+
+-- the pixel tables are reused between frames, filling them again is much cheaper than making new ones
+local buf = { N = 0 }
+local function buffers(N, bg)
+  if buf.N ~= N or buf.bg ~= bg then
+    buf = { N = N, bg = bg, blank = { {}, {}, {}, {} }, live = { {}, {}, {}, {} } }
+    local z, c, f, t = table.unpack(buf.blank)
+    for i = 1, N do z[i], c[i], f[i], t[i] = -math.huge, bg, 0, -1 end
+  end
+  for k = 1, 4 do table.move(buf.blank[k], 1, N, 1, buf.live[k]) end
+  return table.unpack(buf.live)
+end
 
 function R.render(model, cam, W, H, tex, opts)
   opts = opts or {}
   local S = R.setup(cam, W, H)
   local N = W * H
-  local zb, col, fid, texel = {}, {}, {}, {}
-  local bg = packRGB(R.BG)
-  for i = 1, N do
-    zb[i] = -math.huge
-    col[i] = bg
-    fid[i] = 0
-    texel[i] = -1
-  end
+  local zb, col, fid, texel = buffers(N, packRGB(R.BG))
   local ctx = {
     W = W, H = H, zb = zb, col = col, fid = fid, texel = texel,
-    tex = tex or { w = 1, h = 1, R = { 200 }, G = { 200 }, B = { 200 }, A = { 255 } },
+    tex = tex or { w = 1, h = 1, P = { 0xFFC8C8C8 } },
     floorA = packRGB(R.FLOOR_A), floorB = packRGB(R.FLOOR_B),
     cutout = opts.cutout,
   }
@@ -223,9 +267,6 @@ function R.render(model, cam, W, H, tex, opts)
       pts[i] = { x, y, z, c[1] + 100, c[3] + 100 }
     end
     drawPoly(ctx, S, pts, 0, 1, true)
-    for i = 1, N do
-      if zb[i] > -math.huge then zb[i] = -math.huge end
-    end
   end
 
   local lx, ly, lz = 0.55, 0.85, 0.35
@@ -274,18 +315,7 @@ function R.render(model, cam, W, H, tex, opts)
     end
   end
 
-  local cache, out = {}, {}
-  local char = string.char
-  for i = 1, N do
-    local c = col[i]
-    local s = cache[c]
-    if not s then
-      s = char((c >> 16) & 255, (c >> 8) & 255, c & 255, 255)
-      cache[c] = s
-    end
-    out[i] = s
-  end
-  return { W = W, H = H, bytes = table.concat(out), fid = fid, texel = texel, S = S, proj = proj }
+  return { W = W, H = H, bytes = table.concat(col), fid = fid, texel = texel, S = S, proj = proj }
 end
 
 return R
