@@ -1,7 +1,7 @@
 local NS = "aseprite3d"
 local OLD_NS = "pikselpoli3d" -- models saved before the rename
 local lang, flags, tr
-local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons
+local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline
 local E = nil
 local prefs = {}
 local startModal, startLoopCut, startSlide
@@ -20,6 +20,11 @@ local ACTIONS = {
   { "ortho", "Perspective / Ortho", "Num5" }, { "front", "Front View", "Num1" }, { "back", "Back View", "Ctrl+Num1" },
   { "right", "Right View", "Num3" }, { "left", "Left View", "Ctrl+Num3" }, { "top", "Top View", "Num7" },
   { "bottom", "Bottom View", "Ctrl+Num7" }, { "full", "Fullscreen", "Ctrl+Space" },
+  { "timeline", "Timeline", "T" }, { "play", "Play", "Space" }, { "key", "Insert Key", "K" },
+  { "prevframe", "Previous Frame", "Left" }, { "nextframe", "Next Frame", "Right" },
+  { "prevkey", "Previous Key", "Down" }, { "nextkey", "Next Key", "Up" },
+  { "pasteflip", "Paste Pose Flipped", "Ctrl+Shift+V" }, { "resetpose", "Reset Pose", "Alt+R" },
+  { "parent", "Set Parent", "Ctrl+P" }, { "unparent", "Clear Parent", "Alt+P" },
 }
 local RUN = {}
 
@@ -32,7 +37,8 @@ end
 
 local KEY_CODES = { Tab = "Tab", Delete = "Delete", Escape = "Esc", Enter = "Enter", NumpadEnter = "Enter", Space = "Space",
   Backspace = "Backspace", Home = "Home", End = "End", PageUp = "PageUp", PageDown = "PageDown", Insert = "Insert",
-  Minus = "-", NumpadSubtract = "-", Period = ".", NumpadDecimal = "." }
+  Minus = "-", NumpadSubtract = "-", Period = ".", NumpadDecimal = ".",
+  ArrowLeft = "Left", ArrowRight = "Right", ArrowUp = "Up", ArrowDown = "Down" }
 
 local function keyName(ev)
   local code, key = ev.code or "", ev.key or ""
@@ -70,6 +76,8 @@ local function loadModules(plugin)
   viewcube.init(tr)
   ops = dofile(app.fs.joinPath(base, "ops.lua"))
   icons = dofile(app.fs.joinPath(base, "icons.lua"))
+  anim = dofile(app.fs.joinPath(base, "anim.lua"))
+  timeline = dofile(app.fs.joinPath(base, "timeline.lua"))
 end
 
 local function activeSprite() return app.sprite or app.activeSprite end
@@ -100,12 +108,15 @@ local function loadModel(spr)
   E.model = m
   E.savedStr = s
   E.modal = nil
+  anim.ensure(m)
+  E.tmp, E.posed, E.grab = {}, nil, nil
   if E.sel and not m.objects[E.sel] then E.sel = nil end
 end
 
 local function saveModel(label)
   local spr = E.sprite
   if not spr then return end
+  anim.ensure(E.model)
   local s = mesh.serialize(E.model)
   E.savedStr = s
   app.transaction(label or tr("3D: edit"), function()
@@ -321,10 +332,10 @@ local function mirrorTexel(x, y)
   local res = E.last
   local px, py = math.floor(x / res.scale) + 0.5, math.floor(y / res.scale) + 0.5
   local ox, oy, oz, dx, dy, dz = render.ray(res.S, px, py)
-  local hit = pick.raycast(E.model, ox, oy, oz, dx, dy, dz)
+  local hit = pick.raycast(E.posed or E.model, ox, oy, oz, dx, dy, dz)
   if not hit then return nil end
   if math.abs(hit.x) < 1e-4 then return nil end
-  local m = pick.locate(E.model, -hit.x, hit.y, hit.z, 2e-3)
+  local m = pick.locate(E.posed or E.model, -hit.x, hit.y, hit.z, 2e-3)
   if not m or not m.u then return nil end
   local tw, th = E.model.texW, E.model.texH
   local tx = math.max(0, math.min(tw - 1, math.floor(m.u)))
@@ -605,6 +616,7 @@ local function doSeparate()
     if not part then return false, tr("Can't separate the whole object") end
     part.name = o.name:gsub(" %d+$", "") .. " " .. E.model.nextId
     part.doubleSided = o.doubleSided
+    part.parent = o.parent
     E.model.nextId = E.model.nextId + 1
     table.insert(E.model.objects, part)
     clearSel()
@@ -772,7 +784,7 @@ local function doDuplicate()
   clearSel()
   for _, o in ipairs(list) do copies[#copies + 1] = mesh.duplicate(E.model, o) end
   selectObjs(copies)
-  startModal("move", { label = tr("3D: duplicate"), name = tr("Duplicate"), force = true, cancel = function()
+  startModal("move", { rest = true, label = tr("3D: duplicate"), name = tr("Duplicate"), force = true, cancel = function()
     for _ = 1, #copies do table.remove(E.model.objects) end
     selectObjs(list, from)
   end })
@@ -811,6 +823,7 @@ local function doPaste()
   local spr = E.sprite
   local same = CLIP.sprite == spr
   local c = mesh.duplicate(E.model, CLIP.obj)
+  if not same then c.parent = nil end
   E.sel = #E.model.objects
   clearSel()
   if same then
@@ -1049,6 +1062,29 @@ local function exportObj()
   repaint()
 end
 
+local function exportAnim()
+  local json, twice = anim.toJson(E.model)
+  if not json then
+    app.alert(tr("Two parts are called %s, rename one first", twice))
+    return
+  end
+  local spr = E.sprite
+  local def = spr.filename ~= "" and (spr.filename:gsub("%.[^%.\\/]*$", "") .. ".json") or "model.json"
+  local d = Dialog { title = tr("Export Animation") }
+  d:file { id = "path", label = tr("File:"), save = true, filename = def, filetypes = { "json" } }
+  d:label { text = tr("All animations go in one file. Export the model itself as .obj.") }
+  d:button { id = "ok", text = tr("Export"), focus = true }
+  d:button { id = "cancel", text = tr("Cancel") }
+  d:show()
+  if not d.data.ok or not d.data.path or d.data.path == "" then return end
+  local f = io.open(d.data.path, "w")
+  if not f then app.alert(tr("Could not write %s", d.data.path)) return end
+  f:write(json)
+  f:close()
+  setStatus(tr("Exported: %s", d.data.path))
+  repaint()
+end
+
 local function frameCamera()
   local cam = E.cam
   local objs = E.model.objects
@@ -1198,6 +1234,8 @@ local function triangle(gc, cx, cy, s, dir)
 end
 
 local function toggleMode()
+  timeline.stop()
+  E.tmp, E.posed = {}, nil
   E.mode = (E.mode == "edit") and "object" or "edit"
   if E.mode == "edit" and E.tool == "paint" then E.tool = "move" end
   if E.mode == "edit" and selectedObj() then selectObjs({ selectedObj() }) end
@@ -1274,8 +1312,7 @@ local function menuObject()
     { text = tr("Rotate 90° on Y"), action = function() withSelected(tr("3D: rotate"), mesh.rotateY90) end },
     { text = tr("Flip X"), action = function()
       withSelected(tr("3D: flip"), function(o)
-        local mn, mx = mesh.bounds(o)
-        ops.flipX(o, (mn[1] + mx[1]) / 2)
+        ops.flipX(o, anim.origin(o)[1])
       end)
     end },
     { text = tr("Symmetrize X"), action = doSymmetrize },
@@ -1354,6 +1391,7 @@ local function menuFile()
   return {
     { text = tr("Import Wavefront (.obj)..."), action = function() importObj() end },
     { text = tr("Export Wavefront (.obj)..."), action = exportObj },
+    { text = tr("Export Animation (.json)..."), action = exportAnim },
     { sep = true },
     { text = tr("Keyboard Shortcuts..."), action = function() E.panel = {} end },
   }
@@ -1413,7 +1451,7 @@ local function buildToolbar(gc)
     items[#items + 1] = it
     return it
   end
-  add { id = "mode", text = E.mode == "edit" and tr("Edit Mode") or tr("Object Mode"), action = toggleMode, gap = 6 }
+  add { id = "mode", text = E.mode == "edit" and tr("Edit Mode") or E.anim and tr("Pose Mode") or tr("Object Mode"), action = toggleMode, gap = 6 }
   if E.mode == "edit" then
     for _, m in ipairs({ "vert", "edge", "face" }) do
       add { id = m, img = m, tip = ({ vert = "Vertex Select", edge = "Edge Select", face = "Face Select" })[m], active = E.smode == m,
@@ -1425,6 +1463,7 @@ local function buildToolbar(gc)
   add { id = "add", text = tr("Add"), menu = menuAdd }
   add { id = "model", text = E.mode == "edit" and tr("Mesh") or tr("Object"), menu = menuModel }
   add { id = "uv", text = tr("UV"), menu = menuUV }
+  add { id = "anim", text = tr("Animation"), active = E.anim, menu = timeline.menu }
   add { id = "file", text = tr("File"), menu = menuFile, gap = 6 }
   local rx = gc.width - 2
   local rights = {
@@ -1566,7 +1605,7 @@ end
 local function statusParts()
   local tm = toolMode()
   local tname = tr(({ paint = "Paint", move = "Move", scale = "Scale", rotate = "Rotate", select = "Select Box", cursor = "3D Cursor" })[E.tool])
-  local head = tm == "paint" and tname or ((E.mode == "edit" and tr("Edit") or tr("Object")) .. ": " .. tname)
+  local head = tm == "paint" and tname or ((E.mode == "edit" and tr("Edit") or E.anim and tr("Pose") or tr("Object")) .. ": " .. tname)
   if E.modal and E.modal.kind == "slide" then
     return E.modal.name, (E.msg or "") .. "  |  " .. tr("Move the mouse or type a number, click: confirm, Esc: cancel")
   elseif E.modal and E.modal.kind ~= "loopcut" then
@@ -1590,6 +1629,8 @@ local function statusParts()
     hint = tr("Add a shape from the Add menu")
   elseif tm == "paint" then
     hint = tr("Paint on the model with Aseprite's own tools · Right drag: orbit · Wheel: zoom")
+  elseif E.anim and E.mode ~= "edit" then
+    hint = tr("%s | %s move, %s rotate, %s scale: makes a key | %s play | %s copy the pose", selTxt, keyFor("move"), keyFor("rotate"), keyFor("scale"), keyFor("play"), keyFor("copy"))
   elseif not selectedObj() then
     hint = tr("Click an object to select it · Right click: menu · Right drag: orbit")
   else
@@ -1734,7 +1775,8 @@ end
 local SHELF = 26
 
 -- the points a transform works on: the edit selection, or every point of the selected objects
-local function grabbed()
+-- while posing the third value tells which parts the points belong to, see anim.grab
+local function grabbed(rest)
   local o = selectedObj()
   if not o then return nil end
   if E.mode == "edit" then
@@ -1742,11 +1784,70 @@ local function grabbed()
     if not set then return nil end
     return o.verts, set
   end
-  local list = selObjs()
-  if #list == 1 then return o.verts end
+  if timeline.posing() and not rest then
+    local probes, info = anim.grab(E.model, timeline.clip(), E.frame, E.tmp, selObjs())
+    return probes, nil, info
+  end
+  local list = anim.withKids(E.model, selObjs())
+  if #list == 1 and not o.pivot then return o.verts end
   local all = {}
-  for _, ob in ipairs(list) do for _, p in ipairs(ob.verts) do all[#all + 1] = p end end
+  for _, ob in ipairs(list) do
+    for _, p in ipairs(ob.verts) do all[#all + 1] = p end
+    all[#all + 1] = ob.pivot
+  end
   return all
+end
+
+local function poseFrom(kind, info, probes)
+  for id, k in pairs(anim.release(info, probes, kind)) do E.tmp[id] = k end
+end
+
+-- what rotating and scaling turns around, nil for the middle
+local function turnPoint()
+  if E.pivot == "cursor" then return E.cursor end
+  local o = selectedObj()
+  if E.mode == "object" and not E.anim and o and #selObjs() == 1 then return o.pivot end
+end
+
+local function shownVerts(ob)
+  local p = E.posed and E.posed.of[ob]
+  return p and p.verts or ob.verts
+end
+
+local function selectedCenter()
+  local o = selectedObj()
+  local mn, mx = gizmo.bounds(o.verts, E.mode == "edit" and selVerts(o) or nil)
+  return { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
+end
+
+-- screen lines around the faces that point at the camera
+local function outline(V, model)
+  local out, S = {}, V.S
+  for _, ob in ipairs(model.objects) do
+    local scr, edge = {}, {}
+    for _, f in ipairs(ob.hidden and {} or ob.faces) do
+      local nx, ny, nz = unwrap.faceNormal(ob.verts, f)
+      local p = ob.verts[f.v[1]]
+      local d = S.ortho and -(nx * S.fx + ny * S.fy + nz * S.fz) or nx * (S.ex - p[1]) + ny * (S.ey - p[2]) + nz * (S.ez - p[3])
+      if d > 0 then
+        for k = 1, #f.v do
+          local a, b = f.v[k], f.v[k % #f.v + 1]
+          local key = ops.ekey(a, b)
+          edge[key] = edge[key] == nil and { a, b } or false
+        end
+      end
+    end
+    for _, e in pairs(edge) do
+      if e then
+        for _, v in ipairs(e) do
+          if not scr[v] then scr[v] = { gizmo.proj(V, ob.verts[v][1], ob.verts[v][2], ob.verts[v][3]) } end
+        end
+        local a, b = scr[e[1]], scr[e[2]]
+        if a[1] and b[1] then out[#out + 1] = { a[1], a[2], b[1], b[2] } end
+      end
+    end
+  end
+  return out
 end
 
 local function drawOverlays(gc, res, ox, oy, scale)
@@ -1836,14 +1937,14 @@ local function drawOverlays(gc, res, ox, oy, scale)
   if E.mode ~= "edit" and toolMode() ~= "paint" then
     local ho = E.hoverObj and E.hoverObj ~= E.sel and E.model.objects[E.hoverObj]
     if ho and not E.drag then
-      local mn, mx = gizmo.bounds(ho.verts)
+      local mn, mx = gizmo.bounds(shownVerts(ho))
       gc.color = Color { r = 160, g = 210, b = 255, a = 150 }
       gc:beginPath()
       for _, e in ipairs(gizmo.boxEdges(V, mn, mx)) do gc:moveTo(e[1], e[2]) gc:lineTo(e[3], e[4]) end
       gc:stroke()
     end
     for _, ob in ipairs(selObjs()) do
-      local mn, mx = gizmo.bounds(ob.verts)
+      local mn, mx = gizmo.bounds(shownVerts(ob))
       gc.color = ob == o and Color { r = 60, g = 160, b = 255, a = 255 } or Color { r = 40, g = 100, b = 190, a = 255 }
       gc:beginPath()
       for _, e in ipairs(gizmo.boxEdges(V, mn, mx)) do gc:moveTo(e[1], e[2]) gc:lineTo(e[3], e[4]) end
@@ -1851,13 +1952,14 @@ local function drawOverlays(gc, res, ox, oy, scale)
     end
   end
   E.gizmo = nil
-  if toolMode() ~= "paint" and o and not E.modal then
+  if toolMode() ~= "paint" and o and not E.modal and not E.playing then
     local verts, set = grabbed()
     if verts and GIZMO_TOOLS[E.tool] then
-      E.gizmo = gizmo.build(E.tool, verts, set, V, E.pivot == "cursor" and E.cursor or nil)
+      E.gizmo = gizmo.build(E.tool, verts, set, V, turnPoint())
       E.gizmoSet = set
     end
   end
+  if E.mode ~= "edit" and toolMode() ~= "paint" then timeline.overlay(gc, V, E.posedW) end
   if E.drag == "gizmo" then
     gizmo.draw(gc, E.gizmo, E.gdrag and E.gdrag.h and E.gizmo and E.gizmo.handles[E.gdrag.hi])
   else
@@ -1981,7 +2083,7 @@ local function onPaint(ev)
   end
 end
 
-local MOVING = { orbit = true, pan = true, zoom = true, move = true, emove = true, gizmo = true }
+local MOVING = { tl = true, orbit = true, pan = true, zoom = true, move = true, emove = true, gizmo = true }
 
 onPaintNow = function(ev)
   local gc = ev.context
@@ -1991,9 +2093,11 @@ onPaintNow = function(ev)
   E.toolbar = items
   local sbh = math.max(gc:measureText("Ag").height, flags.SIZE) + 6
   local view = { x = 0, y = tbh, w = gc.width, h = math.max(16, gc.height - tbh - sbh) }
+  local tlh, rows = timeline.height(view.h)
+  view.h = math.max(16, view.h - tlh)
   E.view = view
   -- bigger pixels while something moves if full quality can't keep up
-  if MOVING[E.drag] or E.modal or E.camTween then
+  if MOVING[E.drag] or E.modal or E.camTween or E.playing then
     if not E.fast then
       E.fast = scale
       while E.fast < 6 and (E.cost or 0) * (view.w / E.fast) * (view.h / E.fast) > 0.025 do E.fast = E.fast + 1 end
@@ -2010,7 +2114,9 @@ onPaintNow = function(ev)
   end
   if E.dirty3d or not E.last or E.last.W ~= W or E.last.H ~= H then
     local t0 = os.clock()
-    local res = render.render(E.model, E.cam, W, H, E.tex, { light = E.light, cutout = E.cutout })
+    E.posed, E.posedW = nil, nil
+    if timeline.posing() then E.posed, E.posedW = anim.posed(E.model, timeline.clip(), E.frame, E.tmp) end
+    local res = render.render(E.posed or E.model, E.cam, W, H, E.tex, { light = E.light, cutout = E.cutout })
     res.scale = scale
     E.last = res
     E.cost = (os.clock() - t0) / (W * H)
@@ -2024,15 +2130,17 @@ onPaintNow = function(ev)
   gc:drawImage(E.lastImg, Rectangle(0, 0, W, H), Rectangle(view.x, view.y, W * scale, H * scale))
   drawOverlays(gc, E.last, view.x, view.y, scale)
   drawToolbar(gc, items, tbh)
-  drawStatus(gc, view.y + view.h, gc.height - (view.y + view.h))
+  if E.anim then timeline.draw(gc, view.y + view.h, tlh, rows) else E.tlRect, E.tlButtons = nil, nil end
+  drawStatus(gc, view.y + view.h + tlh, gc.height - (view.y + view.h + tlh))
   if E.hover and not E.menu and not E.panel and not E.drag and not E.modal then
-    for _, list in ipairs({ E.toolRects or {}, items }) do
+    for _, list in ipairs({ E.toolRects or {}, items, E.tlButtons or {} }) do
       for _, r in ipairs(list) do
         if r.tip and inRect(E.hover[1], E.hover[2], r) then
           local key = RUN[r.id] and keyFor(r.id) or ""
           local text = tr(r.tip) .. (key ~= "" and "  (" .. key .. ")" or "")
           local m = gc:measureText(text)
           local x, y = r.x + r.w + 5, r.y + 3
+          if list == E.tlButtons then x, y = r.x, r.y - m.height - 8 end
           if list == items then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
           gc.color = Color { r = 24, g = 24, b = 30, a = 240 }
           gc:fillRect(Rectangle(x, y, m.width + 10, m.height + 6))
@@ -2085,16 +2193,18 @@ end
 startModal = function(kind, opt)
   local o = selectedObj()
   if not o or not E.last then return false end
-  local verts, set = grabbed()
+  if timeline.posing() then timeline.stop() end
+  local verts, set, info = grabbed(opt and opt.rest)
   if not verts then return false end
   local mn, mx = gizmo.bounds(verts, set)
-  local c = kind ~= "move" and E.pivot == "cursor" and E.cursor or { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
+  local c = kind ~= "move" and turnPoint() or { (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2 }
   local S = E.last.S
   local _, _, depth = render.toCam(S, c[1], c[2], c[3])
   local h = E.hover or { E.view.x + E.view.w / 2, E.view.y + E.view.h / 2 }
   local m = opt or {}
   m.kind, m.o, m.set, m.c, m.depth = kind, o, set, c, depth
   m.verts = verts
+  m.grab, m.tmp0 = info, mesh.copy(E.tmp)
   m.orig = mesh.copy(verts)
   m.x, m.y, m.num = h[1], h[2], ""
   m.label = m.label or tr("3D: " .. kind)
@@ -2296,6 +2406,7 @@ local function updateModal()
     local p, r = o.verts[vi], o.verts[vj]
     r[1], r[2], r[3] = -p[1], p[2], p[3]
   end
+  if m.grab then poseFrom(m.kind, m.grab, m.verts) end
   m.changed = true
 end
 
@@ -2325,8 +2436,12 @@ local function confirmModal()
   E.modal = nil
   if m.changed or m.force then
     if m.done then m.done() end
-    if m.kind == "scale" then for _, ob in ipairs(selObjs()) do refitUV(ob) end end
-    saveModel(m.label)
+    if m.grab then
+      timeline.commit(m.label)
+    else
+      if m.kind == "scale" then for _, ob in ipairs(anim.withKids(E.model, selObjs())) do refitUV(ob) end end
+      saveModel(m.label)
+    end
   end
   repaint()
 end
@@ -2335,6 +2450,7 @@ local function cancelModal()
   local m = E.modal
   E.modal = nil
   E.msg = nil
+  if m.grab then E.tmp = m.tmp0 end
   if m.cancel then
     m.cancel()
   elseif m.orig then
@@ -2390,9 +2506,10 @@ local function transform(kind)
 end
 
 local function beginDrag(kind)
-  local verts, set = grabbed()
+  if timeline.posing() then timeline.stop() end
+  local verts, set, info = grabbed()
   if not verts then return end
-  E.drag = kind
+  E.drag, E.grab = kind, info
   E.moveAll, E.moveVerts = verts, set
   E.moveOrig = mesh.copy(verts)
   E.moveAcc = { 0, 0, 0 }
@@ -2622,7 +2739,7 @@ end
 local function placeCursor(lx, ly)
   local res = E.last
   local ox, oy, oz, dx, dy, dz = render.ray(res.S, lx / res.scale, ly / res.scale)
-  local hit = pick.raycast(E.model, ox, oy, oz, dx, dy, dz)
+  local hit = pick.raycast(E.posed or E.model, ox, oy, oz, dx, dy, dz)
   local p = hit and { hit.x, hit.y, hit.z }
   if not p and math.abs(dy) > 1e-6 and -oy / dy > 0 then
     local t = -oy / dy
@@ -2642,7 +2759,7 @@ local function onMouseDown(ev)
   E.mx, E.my = ev.x, ev.y
   E.hover = { ev.x, ev.y }
   E.moved = false
-  E.drag = nil
+  E.drag, E.grab = nil, nil
   E.downButton, E.downX, E.downY = ev.button, ev.x, ev.y
   if E.panel then return panelClick(ev.x, ev.y) end
   if E.modal then
@@ -2658,6 +2775,11 @@ local function onMouseDown(ev)
     local item = menuItemAt(ev.x, ev.y)
     E.menu = nil
     if item and item.action then later(item.action) end
+    repaint()
+    return
+  end
+  if timeline.overTimeline() then
+    timeline.down(ev)
     repaint()
     return
   end
@@ -2713,7 +2835,8 @@ local function onMouseDown(ev)
     if h then
       local hi
       for k, hh in ipairs(E.gizmo.handles) do if hh == h then hi = k end end
-      E.gverts = grabbed()
+      local _
+      E.gverts, _, E.grab = grabbed()
       E.gdrag = gizmo.begin(E.gizmo, h, E.gverts, E.gizmoSet, E.gzView, ev.x, ev.y)
       E.gdrag.hi = hi
       E.gdrag.kind = E.gizmo.kind
@@ -2769,9 +2892,11 @@ local function onMouseMove(ev)
     E.dlg:repaint()
     return
   end
+  if E.drag == "tl" then return timeline.move(ev) end
   if E.drag == "gizmo" then
     if E.gverts and E.gdrag then
       E.msg = gizmo.update(E.gdrag, E.gverts, ev.x, ev.y, E.grid)
+      if E.grab then poseFrom(E.gdrag.kind, E.grab, E.gverts) end
       E.moved = true
     end
     repaint()
@@ -2790,7 +2915,7 @@ local function onMouseMove(ev)
     end
     -- only redraw when the highlighted thing changes
     local sig = { tostring(E.hotHandle), tostring(E.hoverObj) }
-    for _, list in ipairs({ E.toolbar or {}, E.toolRects or {}, E.flagRects or {}, E.panel and E.panel.rects or {} }) do
+    for _, list in ipairs({ E.toolbar or {}, E.toolRects or {}, E.flagRects or {}, E.tlButtons or {}, E.panel and E.panel.rects or {} }) do
       for k, r in ipairs(list) do if inRect(ev.x, ev.y, r) then sig[#sig + 1] = k end end
       sig[#sig + 1] = "/"
     end
@@ -2850,12 +2975,19 @@ local function onMouseMove(ev)
         p[1], p[2], p[3] = q[1] - sx, q[2] + sy, q[3] + sz
       end
     end
+    if E.grab then poseFrom("move", E.grab, E.moveAll) end
   end
   repaint()
 end
 
 local function onMouseUp(ev)
   if E.modal then return end
+  if E.drag == "tl" then
+    E.drag = nil
+    timeline.up()
+    repaint()
+    return
+  end
   local still = math.abs(ev.x - (E.downX or ev.x)) + math.abs(ev.y - (E.downY or ev.y)) < 3
   if E.drag == "box" then
     E.drag = nil
@@ -2884,11 +3016,16 @@ local function onMouseUp(ev)
     openMenuAtMouse(selectedObj() and menuModel() or menuAdd())
     return
   end
-  if E.drag == "gizmo" and E.moved and E.gdrag then
+  if E.grab and E.moved and (E.drag == "gizmo" or E.drag == "move") then
+    local kind = E.drag == "move" and "move" or E.gdrag.kind
+    timeline.commit(tr("3D: pose"))
+    if kind == "scale" then E.msg = nil end
+    E.drag = E.drag == "gizmo" and "gizmo" or nil
+  elseif E.drag == "gizmo" and E.moved and E.gdrag then
     local kind = E.gdrag.kind
     local o = selectedObj()
     local note = ""
-    if kind == "scale" and o and #selObjs() == 1 and refitUV(o) then note = tr(" (unwrapped for the new size)") end
+    if kind == "scale" and o and #anim.withKids(E.model, selObjs()) == 1 and refitUV(o) then note = tr(" (unwrapped for the new size)") end
     saveModel(tr(({ move = "3D: move", scale = "3D: scale", rotate = "3D: rotate" })[kind] or "3D: edit"))
     E.msg = (E.msg or "") .. note
   end
@@ -2908,6 +3045,7 @@ local function onWheel(ev)
     repaint()
     return
   end
+  if timeline.overTimeline() then return timeline.wheel(ev) end
   E.cam.dist = math.max(0.1, math.min(60, E.cam.dist * (1.12 ^ d)))
   repaint()
 end
@@ -2928,7 +3066,10 @@ RUN.paint = function() setTool("paint") end
 RUN.mode = toggleMode
 RUN.extrude = doExtrude
 RUN.loopcut = startLoopCut
-RUN.delete = function() if E.mode == "edit" then doDeleteFaces() else doDeleteObject() end end
+RUN.delete = function()
+  if timeline.overTimeline() then return timeline.deleteKeys() end
+  if E.mode == "edit" then doDeleteFaces() else doDeleteObject() end
+end
 RUN.all = selectAll
 RUN.none = selectNone
 RUN.invert = selectInvert
@@ -2937,7 +3078,7 @@ RUN.select = function() setTool("select") end
 RUN.vert = function() setSelectMode("vert") end
 RUN.edge = function() setSelectMode("edge") end
 RUN.face = function() setSelectMode("face") end
-RUN.inset = doInset
+RUN.inset = function() if timeline.posing() then timeline.insertKey() else doInset() end end
 RUN.bevel = doBevel
 RUN.merge = doMergeVerts
 RUN.fill = doFill
@@ -2946,8 +3087,19 @@ RUN.hide = doHide
 RUN.unhide = doUnhide
 RUN.xray = function() E.xray = not E.xray end
 RUN.duplicate = doDuplicate
-RUN.copy = doCopy
-RUN.paste = doPaste
+RUN.copy = function() if timeline.posing() then timeline.copy() else doCopy() end end
+RUN.paste = function() if timeline.posing() then timeline.paste(false) else doPaste() end end
+RUN.timeline = function() timeline.toggle() end
+RUN.play = function() timeline.play() end
+RUN.key = function() timeline.insertKey() end
+RUN.prevframe = function() timeline.step(-1) end
+RUN.nextframe = function() timeline.step(1) end
+RUN.prevkey = function() timeline.jump(-1) end
+RUN.nextkey = function() timeline.jump(1) end
+RUN.pasteflip = function() timeline.paste(true) end
+RUN.resetpose = function() timeline.resetPose() end
+RUN.parent = function() timeline.parent() end
+RUN.unparent = function() timeline.unparent() end
 RUN.join = doMerge
 RUN.rename = doRename
 RUN.add = function() openMenuAtMouse(menuAdd()) end
@@ -2991,6 +3143,7 @@ end
 
 local function closeEditor()
   if not E then return end
+  timeline.stop()
   if E.siteListener then pcall(function() app.events:off(E.siteListener) end) end
   if E.sprite and E.sprListener then pcall(function() E.sprite.events:off(E.sprListener) end) end
   E = nil
@@ -2998,8 +3151,10 @@ end
 
 local function bindSprite(spr)
   if E.sprite and E.sprListener then pcall(function() E.sprite.events:off(E.sprListener) end) end
+  timeline.stop()
   E.sprite = spr
   E.sel = nil
+  E.frame, E.clip, E.ksel = 1, 1, {}
   clearSel()
   loadModel(spr)
   E.texDirty = true
@@ -3024,7 +3179,7 @@ local function openEditor(plugin)
     E.dlg:close()
   end
   E = {
-    mode = "object", tool = "move", scale = 3, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false,
+    mode = "object", tool = "move", scale = 3, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false,
     cam = render.newCamera(),
   }
   bindSprite(spr)
@@ -3056,6 +3211,13 @@ end
 
 function init(plugin)
   loadModules(plugin)
+  timeline.init({
+    state = function() return E end, save = saveModel, repaint = repaint, later = later, keyFor = keyFor,
+    selObjs = selObjs, active = selectedObj, selectedCenter = selectedCenter, toggleMode = toggleMode, export = exportAnim,
+    selectObjs = function(list, active) clearSel() selectObjs(list, active) end,
+    openMenu = function(items, x, y) E.menu = { owner = "timeline", items = items, x = x, y = y } end,
+    color = themeColor, rect = themeRect, triangle = triangle, proj = gizmo.proj, outline = outline,
+  }, anim, tr)
   prefs = plugin.preferences
   lang.current = prefs.lang or "en"
   local group = "view_new"

@@ -1,6 +1,6 @@
 Aseprite3D
 
-aseprite extension for making low poly 3d models without leaving aseprite. the open sprite is the texture, you paint right on the model with aseprites own tools and export it as .obj.
+aseprite extension for making and animating low poly 3d models without leaving aseprite. the open sprite is the texture, you paint right on the model with aseprites own tools and export it as .obj.
 
 ![editor](screenshots/editor.png)
 
@@ -24,6 +24,7 @@ to switch between english and turkish click the flags at the bottom left, or use
 - extrude, inset, bevel, loop cut, subdivide, merge, fill, bridge, separate, symmetrize
 - 3d cursor, x-ray, hide, select more than one object
 - tools on the left and shortcuts like blender, and you can change them
+- animation: a timeline with frames and keys, parents, onion skin, as many animations per model as you want
 - uvs are made automatically and line up with the pixels
 - mirror painting
 - copy a part from one sprite and paste it in another, the paint comes with it
@@ -31,6 +32,25 @@ to switch between english and turkish click the flags at the bottom left, or use
 - exports .obj + .mtl + .png, every object stays a separate part
 
 ![mesh menu](screenshots/menu.png)
+
+## animation
+
+every object is a part, like a paper doll. there are no bones.
+
+![timeline](screenshots/animation.png)
+
+1. put the 3d cursor on the joint (Shift + right click), select the part, Animation > Origin to 3D Cursor. it turns around that point now
+2. select the arms, legs and head, Shift click the body last, press Ctrl+P. they follow the body
+3. press T to open the timeline, pick a frame, move or rotate parts with G and R. keys are made by themselves
+4. Space plays it
+
+drag keys to move them, right click a key for smooth / linear / hold. for a walk, copy the pose with Ctrl+C, go to the middle frame and press Ctrl+Shift+V, it pastes it to the other side. parts need names like arm_left and arm_right for that. a looping animation goes back to the first pose by itself.
+
+### in unity
+
+1. export the model as .obj and the animations with File > Export Animation
+2. put [Aseprite3DAnim.cs](unity/Aseprite3DAnim.cs) in your project and add it to the model
+3. drop the .json on it and call `Play("walk")`, or `Sample("reload", seconds)` if your code controls the time
 
 ## keys
 
@@ -44,6 +64,8 @@ works like blender. press G, R or S and move the mouse, X / Y / Z locks it to an
 - Shift+D duplicate, Shift+A add, Ctrl+J join, F2 rename, Ctrl+C / Ctrl+V
 - numpad 1 front, 3 right, 7 top (with Ctrl the other side), 5 perspective / ortho, Home frame all
 - U unwrap, Shift+M mirror, Alt+Z x-ray, Ctrl+Space fullscreen
+- T timeline, Space play, K or I insert key, left / right frame, up / down jump between keys
+- Ctrl+P set parent, Alt+P clear parent, Alt+R reset pose, Ctrl+Shift+V paste pose flipped
 - middle or right mouse: orbit, with Shift: pan, with Ctrl or the wheel: zoom
 - right click: menu, Shift + right click: put the 3d cursor
 

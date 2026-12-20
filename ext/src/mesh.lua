@@ -148,6 +148,8 @@ function M.translate(obj, dx, dy, dz)
   for _, p in ipairs(obj.verts) do
     p[1], p[2], p[3] = p[1] + dx, p[2] + dy, p[3] + dz
   end
+  local o = obj.pivot
+  if o then obj.pivot = { o[1] + dx, o[2] + dy, o[3] + dz } end
 end
 
 function M.scale(obj, f)
@@ -163,6 +165,7 @@ end
 function M.rotateY90(obj)
   local mn, mx = M.bounds(obj)
   local cx, cz = (mn[1] + mx[1]) / 2, (mn[3] + mx[3]) / 2
+  if obj.pivot then cx, cz = obj.pivot[1], obj.pivot[3] end
   for _, p in ipairs(obj.verts) do
     local x, z = p[1] - cx, p[3] - cz
     p[1], p[3] = cx + z, cz - x
@@ -178,6 +181,7 @@ end
 
 function M.duplicate(model, obj)
   local o = M.copy(obj)
+  o.id = nil
   o.name = obj.name:gsub(" %d+$", "") .. " " .. model.nextId
   model.nextId = model.nextId + 1
   table.insert(model.objects, o)
