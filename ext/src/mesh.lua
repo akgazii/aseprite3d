@@ -226,6 +226,22 @@ function M.serialize(model)
   return table.concat(out)
 end
 
+-- .aseprite files cut strings at 64 KB, so a bigger model is saved as a list of pieces
+function M.pack(s)
+  if #s <= 60000 then return s end
+  local out = {}
+  for i = 1, #s, 60000 do out[#out + 1] = s:sub(i, i + 59999) end
+  return out
+end
+
+function M.unpack(v)
+  if type(v) == "string" then return v end
+  if type(v) ~= "table" then return nil end
+  local out = {}
+  for i = 1, #v do out[i] = v[i] end
+  return table.concat(out)
+end
+
 function M.deserialize(s)
   if type(s) ~= "string" or s == "" then return nil end
   local fn = load(s, "model", "t", {})

@@ -1,7 +1,7 @@
 local NS = "aseprite3d"
 local OLD_NS = "pikselpoli3d" -- models saved before the rename
 local lang, flags, tr
-local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline
+local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline, colors
 local E = nil
 local prefs = {}
 local startModal, startLoopCut, startSlide
@@ -24,6 +24,7 @@ local ACTIONS = {
   { "prevframe", "Previous Frame", "Left" }, { "nextframe", "Next Frame", "Right" },
   { "prevkey", "Previous Key", "Down" }, { "nextkey", "Next Key", "Up" },
   { "pasteflip", "Paste Pose Flipped", "Ctrl+Shift+V" }, { "resetpose", "Reset Pose", "Alt+R" },
+  { "nextfile", "Next File", "PageDown" }, { "prevfile", "Previous File", "PageUp" },
   { "parent", "Set Parent", "Ctrl+P" }, { "unparent", "Clear Parent", "Alt+P" },
 }
 local RUN = {}
@@ -78,6 +79,7 @@ local function loadModules(plugin)
   icons = dofile(app.fs.joinPath(base, "icons.lua"))
   anim = dofile(app.fs.joinPath(base, "anim.lua"))
   timeline = dofile(app.fs.joinPath(base, "timeline.lua"))
+  colors = dofile(app.fs.joinPath(base, "colors.lua"))
 end
 
 local function activeSprite() return app.sprite or app.activeSprite end
@@ -88,8 +90,8 @@ local PAINT_TOOLS_SKIP = { move = true, hand = true, zoom = true, rectangle_marq
 
 local function readModelString(spr)
   for _, ns in ipairs({ NS, OLD_NS }) do
-    local ok, s = pcall(function() return spr.properties(ns).model end)
-    if ok and type(s) == "string" then return s end
+    local ok, s = pcall(function() return mesh.unpack(spr.properties(ns).model) end)
+    if ok and s then return s end
   end
   return nil
 end
@@ -117,19 +119,30 @@ local function saveModel(label)
   local spr = E.sprite
   if not spr then return end
   anim.ensure(E.model)
+  E.model.view = mesh.copy(E.cam)
   local s = mesh.serialize(E.model)
   E.savedStr = s
   app.transaction(label or tr("3D: edit"), function()
-    spr.properties(NS).model = s
+    spr.properties(NS).model = mesh.pack(s)
   end)
 end
 
-local function refreshTexture()
+-- the sprite frame that is the texture now. With painted keys the first one is the model's own texture
+local function textureFrame()
+  local spr = E.sprite
+  if anim.hasPaint(E.model) then
+    local k = timeline.posing() and anim.paintAt(timeline.clip(), E.frame)
+    return k and k.tex <= #spr.frames and k.tex or 1
+  end
+  return activeSprite() == spr and activeFrame() and activeFrame().frameNumber or 1
+end
+
+local function refreshTexture(fr)
   local spr = E.sprite
   local img = Image(spr.width, spr.height, ColorMode.RGB)
-  local fr = 1
-  if activeSprite() == spr and activeFrame() then fr = activeFrame().frameNumber end
+  fr = fr or textureFrame()
   img:drawSprite(spr, fr)
+  E.texFrame = fr
   E.texImg = img
   E.tex = render.decodeImage(img, E.tex)
   E.texDirty = false
@@ -296,7 +309,7 @@ local function fillFace(spr, tool, fid, tx, ty)
       spr.selection = Selection(Rectangle(x0, y0, w, h))
       app.useTool {
         tool = tool, color = app.fgColor, bgColor = app.bgColor,
-        points = { Point(tx, ty) }, layer = app.layer or app.activeLayer, frame = activeFrame(),
+        points = { Point(tx, ty) }, layer = app.layer or app.activeLayer, frame = spr.frames[E.paintOn],
       }
       if had then spr.selection = old else spr.selection:deselect() end
     end)
@@ -322,7 +335,7 @@ local function strokeTexel(spr, tool, tid, slot, tx, ty, fid, first)
   local ok, err = pcall(function()
     app.useTool {
       tool = tool, color = app.fgColor, bgColor = app.bgColor, points = pts,
-      layer = app.layer or app.activeLayer, frame = activeFrame(),
+      layer = app.layer or app.activeLayer, frame = spr.frames[E.paintOn],
     }
   end)
   if not ok then setStatus(tr("Paint failed: %s", tostring(err))) end
@@ -341,6 +354,56 @@ local function mirrorTexel(x, y)
   local tx = math.max(0, math.min(tw - 1, math.floor(m.u)))
   local ty = math.max(0, math.min(th - 1, math.floor(m.v)))
   return tx, ty, m.oi * render.FACE_MUL + m.fi
+end
+
+local function eachLayer(list, fn)
+  for _, l in ipairs(list) do
+    if l.isGroup then eachLayer(l.layers, fn) else fn(l) end
+  end
+end
+
+-- give this animation frame a texture of its own, a copy of the one it shows
+local function paintKey()
+  local spr, clip, f = E.sprite, timeline.clip(), math.floor(E.frame)
+  local old = anim.keyAt(clip, "paint", f)
+  if old and anim.paintUses(E.model, old.tex) < 2 and old.tex > 1 then return old.tex end
+  local from, new = textureFrame(), nil
+  app.transaction(tr("3D: paint key"), function()
+    new = #spr.frames + 1
+    spr:newEmptyFrame(new)
+    eachLayer(spr.layers, function(l)
+      local cel = l:cel(from)
+      if cel then
+        local c = spr:newCel(l, new, cel.image, cel.position)
+        c.opacity = cel.opacity
+      end
+    end)
+    local k = anim.rest()
+    k.tex = new
+    anim.setKey(clip, "paint", f, k, "step")
+    saveModel(tr("3D: paint key"))
+  end)
+  E.msg = tr("Paint key at frame %d", f)
+  return new
+end
+
+-- Painting on a later frame of an animation belongs to that frame, like a pose does.
+-- The first frame paints the model itself until it gets a key.
+local function paintFrame()
+  if timeline.posing() then
+    timeline.stop()
+    local f = math.floor(E.frame)
+    local k = anim.keyAt(timeline.clip(), "paint", f)
+    if k and anim.paintUses(E.model, k.tex) > 1 or not k and f > 1 and E.autokey then return paintKey() end
+  end
+  return textureFrame()
+end
+
+-- the 2D editor shows the frame that is painted on
+local function showFrame()
+  if not anim.hasPaint(E.model) or activeSprite() ~= E.sprite then return end
+  local f = textureFrame()
+  if activeFrame() and activeFrame().frameNumber ~= f then app.frame = E.sprite.frames[f] end
 end
 
 local function paintAt(x, y, first)
@@ -369,6 +432,7 @@ local function paintAt(x, y, first)
     return
   end
 
+  E.paintOn = paintFrame()
   strokeTexel(spr, tool, tid, "a", tx, ty, fid, first)
   if E.mirror then
     local mx, my, mf = mirrorTexel(x, y)
@@ -1056,13 +1120,18 @@ local function exportObj()
   d:button { id = "cancel", text = tr("Cancel") }
   d:show()
   if not d.data.ok or not d.data.path or d.data.path == "" then return end
-  refreshTexture()
+  refreshTexture(anim.hasPaint(E.model) and 1 or nil)
   local ok, res = objio.export(E.model, d.data.path, E.texImg)
   if ok then setStatus(tr("Exported: %s", res)) else app.alert(res) end
   repaint()
 end
 
 local function exportAnim()
+  local painted, base = {}, "model"
+  local function paintName(tex)
+    painted[tex] = true
+    return base .. "_paint" .. tex
+  end
   local json, twice = anim.toJson(E.model)
   if not json then
     app.alert(tr("Two parts are called %s, rename one first", twice))
@@ -1077,10 +1146,19 @@ local function exportAnim()
   d:button { id = "cancel", text = tr("Cancel") }
   d:show()
   if not d.data.ok or not d.data.path or d.data.path == "" then return end
+  base = app.fs.fileTitle(d.data.path)
+  json = anim.toJson(E.model, paintName)
   local f = io.open(d.data.path, "w")
   if not f then app.alert(tr("Could not write %s", d.data.path)) return end
   f:write(json)
   f:close()
+  for tex in pairs(painted) do
+    if tex <= #spr.frames then
+      local img = Image(spr.width, spr.height, ColorMode.RGB)
+      img:drawSprite(spr, tex)
+      img:saveAs(app.fs.joinPath(app.fs.filePath(d.data.path), paintName(tex) .. ".png"))
+    end
+  end
   setStatus(tr("Exported: %s", d.data.path))
   repaint()
 end
@@ -1259,6 +1337,42 @@ local function toggleFull()
   repaint()
 end
 
+local function goFile(d)
+  local list = app.sprites
+  for i, s in ipairs(list) do
+    if s == E.sprite then app.sprite = list[(i - 1 + d) % #list + 1] return end
+  end
+end
+
+local function fileName(s, max)
+  local n = s.filename ~= "" and app.fs.fileTitle(s.filename) or tr("(new)")
+  if utf8.len(n) and utf8.len(n) > max then n = n:sub(1, utf8.offset(n, max) - 1) .. ".." end
+  return n
+end
+
+-- open files, a page at a time
+local menuFiles
+menuFiles = function(page)
+  local list, items, n = app.sprites, {}, 20
+  local now = 1
+  for i, s in ipairs(list) do if s == E.sprite then now = i end end
+  local pages = math.ceil(#list / n)
+  page = page and (page - 1) % pages + 1 or (now - 1) // n + 1
+  for i = (page - 1) * n + 1, math.min(#list, page * n) do
+    items[#items + 1] = { text = fileName(list[i], 40), check = i == now, action = function() app.sprite = list[i] end }
+  end
+  if pages > 1 then
+    items[#items + 1] = { sep = true }
+    items[#items + 1] = { text = tr("More Files (%d/%d)", page, pages), action = function()
+      for _, it in ipairs(E.toolbar) do
+        if it.id == "files" then E.menu = { owner = "files", items = menuFiles(page + 1), x = it.x, y = E.view.y - 2 } end
+      end
+      repaint()
+    end }
+  end
+  return items
+end
+
 local function stepGrid(dir)
   local idx = 4
   for i, g in ipairs(GRIDS) do if math.abs(g - E.grid) < 1e-9 then idx = i end end
@@ -1418,6 +1532,10 @@ local function menuView()
     { text = tr("X-Ray"), check = E.xray, key = keyFor("xray"), action = function() E.xray = not E.xray end },
     { text = tr("Mirror X"), check = E.mirror, key = keyFor("mirror"), action = function() E.mirror = not E.mirror end },
     { text = tr("Lighting"), check = E.light, action = function() E.light = not E.light end },
+    { text = tr("Color Panel"), check = E.colors, action = function()
+      E.colors = not E.colors
+      prefs.colors = E.colors
+    end },
     { text = tr("Alpha Clip"), check = E.cutout, action = function() E.cutout = not E.cutout end },
     { sep = true },
   }
@@ -1479,6 +1597,10 @@ local function buildToolbar(gc)
   end
   -- these only show up when the window is wide enough
   local function fits(w) return x + w < rx end
+  local name = fileName(E.sprite, 24)
+  if #app.sprites > 1 and fits(gc:measureText(name).width + 20) then
+    add { id = "files", text = name, menu = menuFiles, tip = "Open Files", gap = 6 }
+  end
   local label = tr("Grid %s", gridLabel(E.grid))
   local gw = gc:measureText(label).width + 12
   if fits(gw + 30) then
@@ -2124,7 +2246,10 @@ onPaintNow = function(ev)
   local view = { x = 0, y = tbh, w = gc.width, h = math.max(16, gc.height - tbh - sbh) }
   local tlh, rows = timeline.height(view.h)
   view.h = math.max(16, view.h - tlh)
+  local cw = colors.width(gc.width)
+  view.w = view.w - cw
   E.view = view
+  if E.texFrame ~= textureFrame() then E.texDirty = true end
   -- bigger pixels while something moves if full quality can't keep up
   if MOVING[E.drag] or E.modal or E.camTween or E.playing then
     if not E.fast then
@@ -2182,11 +2307,12 @@ onPaintNow = function(ev)
     gc:drawImage(E.lastImg, Rectangle(0, 0, l.w, l.h), Rectangle(view.x + l.x * scale, view.y + l.y * scale, l.w * scale, l.h * scale))
   end
   drawOverlays(gc, E.last, view.x, view.y, scale)
+  if cw > 0 then colors.draw(gc, view.x + view.w, view.y, cw, view.h) else E.colorRect, E.colorAreas = nil, nil end
   drawToolbar(gc, items, tbh)
   if E.anim then timeline.draw(gc, view.y + view.h, tlh, rows) else E.tlRect, E.tlButtons = nil, nil end
   drawStatus(gc, view.y + view.h + tlh, gc.height - (view.y + view.h + tlh))
   if E.hover and not E.menu and not E.panel and not E.drag and not E.modal then
-    for _, list in ipairs({ E.toolRects or {}, items, E.tlButtons or {} }) do
+    for _, list in ipairs({ E.toolRects or {}, items, E.tlButtons or {}, E.colorAreas or {} }) do
       for _, r in ipairs(list) do
         if r.tip and inRect(E.hover[1], E.hover[2], r) then
           local key = RUN[r.id] and keyFor(r.id) or ""
@@ -2194,6 +2320,7 @@ onPaintNow = function(ev)
           local m = gc:measureText(text)
           local x, y = r.x + r.w + 5, r.y + 3
           if list == E.tlButtons then x, y = r.x, r.y - m.height - 8 end
+          if list == E.colorAreas then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
           if list == items then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
           gc.color = Color { r = 24, g = 24, b = 30, a = 240 }
           gc:fillRect(Rectangle(x, y, m.width + 10, m.height + 6))
@@ -2835,6 +2962,7 @@ local function onMouseDown(ev)
     repaint()
     return
   end
+  if colors.over(ev.x, ev.y) then return colors.down(ev) end
   if not inView(ev.x, ev.y) then
     for _, r in ipairs(E.flagRects or {}) do
       if inRect(ev.x, ev.y, r) then
@@ -2945,6 +3073,7 @@ local function onMouseMove(ev)
     return
   end
   if E.drag == "tl" then return timeline.move(ev) end
+  if E.drag == "color" then return colors.move(ev) end
   if E.drag == "gizmo" then
     if E.gverts and E.gdrag then
       E.msg = gizmo.update(E.gdrag, E.gverts, ev.x, ev.y, E.grid)
@@ -2967,7 +3096,7 @@ local function onMouseMove(ev)
     end
     -- only redraw when the highlighted thing changes
     local sig = { tostring(E.hotHandle), tostring(E.hoverObj) }
-    for _, list in ipairs({ E.toolbar or {}, E.toolRects or {}, E.flagRects or {}, E.tlButtons or {}, E.panel and E.panel.rects or {} }) do
+    for _, list in ipairs({ E.toolbar or {}, E.toolRects or {}, E.flagRects or {}, E.tlButtons or {}, E.colorAreas or {}, E.panel and E.panel.rects or {} }) do
       for k, r in ipairs(list) do if inRect(ev.x, ev.y, r) then sig[#sig + 1] = k end end
       sig[#sig + 1] = "/"
     end
@@ -3098,6 +3227,7 @@ local function onWheel(ev)
     return
   end
   if timeline.overTimeline() then return timeline.wheel(ev) end
+  if colors.over(ev.x, ev.y) then return colors.wheel(ev) end
   E.cam.dist = math.max(0.1, math.min(60, E.cam.dist * (1.12 ^ d)))
   repaint()
 end
@@ -3116,6 +3246,8 @@ RUN.rotate = function() transform("rotate") end
 RUN.scale = function() transform("scale") end
 RUN.paint = function() setTool("paint") end
 RUN.mode = toggleMode
+RUN.nextfile = function() goFile(1) end
+RUN.prevfile = function() goFile(-1) end
 RUN.extrude = doExtrude
 RUN.loopcut = startLoopCut
 RUN.delete = function()
@@ -3196,6 +3328,10 @@ end
 local function closeEditor()
   if not E then return end
   timeline.stop()
+  if E.colorListener then
+    pcall(function() app.events:off(E.colorListener) end)
+    pcall(function() app.events:off(E.colorListener2) end)
+  end
   if E.siteListener then pcall(function() app.events:off(E.siteListener) end) end
   if E.sprite and E.sprListener then pcall(function() E.sprite.events:off(E.sprListener) end) end
   E = nil
@@ -3209,6 +3345,18 @@ local function bindSprite(spr)
   E.frame, E.clip, E.ksel = 1, 1, {}
   clearSel()
   loadModel(spr)
+  -- every file opens the way it was last saved, with the timeline if it is animated
+  E.camTween = nil
+  if E.model.view then
+    for k, v in pairs(E.model.view) do E.cam[k] = v end
+    E.camOwner = true
+  elseif E.camOwner then
+    E.cam, E.camOwner = render.newCamera(), nil
+    frameCamera()
+  end
+  for _, c in ipairs(E.model.anims or {}) do
+    if next(c.tracks) and not E.anim then timeline.toggle() end
+  end
   E.texDirty = true
   E.sprListener = spr.events:on("change", function()
     if not E then return end
@@ -3231,7 +3379,7 @@ local function openEditor(plugin)
     E.dlg:close()
   end
   E = {
-    mode = "object", tool = "move", scale = prefs.scale or 1, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false,
+    mode = "object", tool = "move", scale = prefs.scale or 1, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false, colors = prefs.colors ~= false,
     cam = render.newCamera(),
   }
   bindSprite(spr)
@@ -3256,7 +3404,12 @@ local function openEditor(plugin)
     repaint()
   end)
 
+  local function recolor() if E and E.dlg then E.dlg:repaint() end end
+  E.colorListener = app.events:on("fgcolorchange", recolor)
+  E.colorListener2 = app.events:on("bgcolorchange", recolor)
+
   dlg:show { wait = false }
+  toggleFull()
   if #E.model.objects > 0 then frameCamera() end
   repaint()
 end
@@ -3269,7 +3422,12 @@ function init(plugin)
     selectObjs = function(list, active) clearSel() selectObjs(list, active) end,
     openMenu = function(items, x, y) E.menu = { owner = "timeline", items = items, x = x, y = y } end,
     color = themeColor, rect = themeRect, triangle = triangle, proj = gizmo.proj, outline = outline,
+    showFrame = showFrame, paintKey = paintKey,
   }, anim, tr)
+  colors.init({
+    state = function() return E end, color = themeColor, rect = themeRect, triangle = triangle,
+    paintTool = function() setTool("paint") end,
+  }, tr)
   prefs = plugin.preferences
   lang.current = prefs.lang or "en"
   local group = "view_new"

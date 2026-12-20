@@ -4,12 +4,14 @@ using UnityEngine;
 
 // Plays the .json made with File > Export Animation on the .obj exported from the same model.
 // Put it on the model, drop the .json on "file", then Play("walk").
+// If you painted on frames, put the exported _paint .png files in "paint".
 // If your own code decides the time (a reload bar for example) call Sample("reload", seconds) instead.
 public class Aseprite3DAnim : MonoBehaviour
 {
     [Serializable] class Key { public float f; public float[] p, r, s; public string e; }
     [Serializable] class Track { public string part; public Key[] keys; }
-    [Serializable] class Anim { public string name; public float fps; public int frames; public bool loop; public Track[] tracks; }
+    [Serializable] class Paint { public float f; public string tex; }
+    [Serializable] class Anim { public string name; public float fps; public int frames; public bool loop; public Paint[] paint; public Track[] tracks; }
     [Serializable] class Part { public string name, parent; public float[] origin; }
     [Serializable] class Data { public Part[] parts; public Anim[] anims; }
 
@@ -19,12 +21,15 @@ public class Aseprite3DAnim : MonoBehaviour
     public TextAsset file;
     public string playOnStart = "";
     public float speed = 1f;
+    public Texture2D[] paint;
 
     readonly List<Bone> bones = new List<Bone>();
     readonly Dictionary<string, int> index = new Dictionary<string, int>();
     readonly Dictionary<string, Anim> anims = new Dictionary<string, Anim>();
     Anim current;
     float time, fade, fadeLength;
+    Texture2D painted;
+    MaterialPropertyBlock block;
 
     public bool Playing => current != null;
     public string Current => current?.name;
@@ -101,6 +106,10 @@ public class Aseprite3DAnim : MonoBehaviour
         f = 1f + (a.loop ? Mathf.Repeat(f, a.frames) : Mathf.Clamp(f, 0f, a.frames - 1));
         foreach (var b in bones) b.pose = Rest();
         foreach (var t in a.tracks) if (index.TryGetValue(t.part, out int i)) bones[i].pose = Sample(a, t.keys, f);
+        Texture2D now = null;
+        if (a.paint != null && paint != null)
+            foreach (var k in a.paint) if (k.f <= f) now = Array.Find(paint, t => t != null && t.name == k.tex);
+        ShowPaint(now);
         if (fade > 0f && fadeLength > 0f)
         {
             float k = Mathf.SmoothStep(0f, 1f, 1f - fade / fadeLength);
@@ -111,6 +120,21 @@ public class Aseprite3DAnim : MonoBehaviour
                 b.pose.r = Quaternion.Slerp(b.from.r, b.pose.r, k);
             }
         }
+    }
+
+    // null: the texture of the material
+    void ShowPaint(Texture2D tex)
+    {
+        if (tex == painted) return;
+        painted = tex;
+        block ??= new MaterialPropertyBlock();
+        block.Clear();
+        if (tex != null)
+        {
+            block.SetTexture("_BaseMap", tex);
+            block.SetTexture("_MainTex", tex);
+        }
+        foreach (var r in GetComponentsInChildren<Renderer>(true)) r.SetPropertyBlock(tex != null ? block : null);
     }
 
     void Apply()

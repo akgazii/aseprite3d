@@ -24,6 +24,7 @@ function T.stop()
     e.playing:stop()
     e.playing = nil
     e.frame = math.floor(e.frame)
+    C.showFrame()
   end
 end
 
@@ -55,6 +56,7 @@ function T.setFrame(f)
   if f ~= e.frame then e.tmp = {} end
   e.frame = f
   scrollTo(f)
+  C.showFrame()
   C.repaint()
 end
 
@@ -137,6 +139,10 @@ function T.insertKey()
   if not ready() then return end
   local e, clip = E(), T.clip()
   local f = math.floor(e.frame)
+  if e.tool == "paint" then
+    C.paintKey()
+    return C.repaint()
+  end
   local list = targets()
   for _, o in ipairs(list) do
     A.setKey(clip, o.id, f, A.poseOf(clip, o.id, f, e.tmp))
@@ -150,8 +156,8 @@ end
 local function selectedKeys()
   local out = {}
   for s in pairs(E().ksel) do
-    local id, f = s:match("^(%d+):(%d+)$")
-    out[#out + 1] = { tonumber(id), tonumber(f) }
+    local id, f = s:match("^(%w+):(%d+)$")
+    out[#out + 1] = { tonumber(id) or id, tonumber(f) }
   end
   return out
 end
@@ -219,7 +225,7 @@ function T.paste(flipped)
   if KEYS and not flipped then
     local ids, now = A.byId(e.model), {}
     for _, k in ipairs(KEYS) do
-      if ids[k.id] and f + k.df <= clip.len then
+      if (ids[k.id] or k.id == "paint") and f + k.df <= clip.len then
         A.setKey(clip, k.id, f + k.df, k.pose, k.e)
         now[#now + 1] = { k.id, f + k.df }
         n = n + 1
@@ -452,10 +458,16 @@ end
 
 -- ---- drawing ----
 
+local function rowsOf(model, clip)
+  local tree = A.tree(model)
+  if #A.keys(clip, "paint") > 0 then table.insert(tree, 1, { o = { id = "paint", name = tr("Paint") }, depth = 0, paint = true }) end
+  return tree
+end
+
 function T.height(total)
   local e = E()
   if not e.anim then return 0 end
-  local rows = math.max(1, math.min(#e.model.objects, math.max(3, math.floor(total * 0.3 / ROW))))
+  local rows = math.max(1, math.min(#rowsOf(e.model, T.clip()), math.max(3, math.floor(total * 0.3 / ROW))))
   return HEAD + RULER + rows * ROW + 2, rows
 end
 
@@ -543,7 +555,7 @@ function T.draw(gc, y0, h, rows)
     first = math.max(0, math.min(clip.len - cols, now - 1))
     e.tlScroll = first
   end
-  local tree = A.tree(e.model)
+  local tree = rowsOf(e.model, clip)
   e.tlRow = math.max(0, math.min(#tree - rows, e.tlRow or 0))
   local g = { x = gx, y = gy + RULER, cw = cw, cols = cols, first = first, rows = rows, tree = tree }
   e.tlGrid = g
@@ -610,7 +622,7 @@ function T.draw(gc, y0, h, rows)
         end
         prev = mx
         if f > first and f <= first + cols then
-          gc.color = on and rgba(255, 165, 50) or rgba(235, 235, 240)
+          gc.color = on and rgba(255, 165, 50) or row.paint and rgba(255, 130, 175) or rgba(235, 235, 240)
           if k.e == "step" then gc:fillRect(Rectangle(mx - 2, my - 2, 5, 5)) else diamond(gc, mx, my, 4) end
           if k.e == "linear" then
             gc.color = rgba(40, 40, 46)
@@ -714,7 +726,7 @@ function T.down(ev)
   T.stop()
   local f, row, onGrid = cellAt(ev.x, ev.y)
   if ev.x < g.x then
-    if not row then return end
+    if not row or row.paint then return end
     local list, had = C.selObjs(), false
     if not ev.shiftKey then list = {} end
     for i, o in ipairs(list) do if o == row.o then had = true table.remove(list, i) break end end
@@ -744,12 +756,12 @@ function T.down(ev)
       return C.repaint()
     end
     if not e.ksel[name] then e.ksel = { [name] = true } end
-    C.selectObjs({ row.o })
+    if not row.paint then C.selectObjs({ row.o }) end
     T.setFrame(f)
     e.tl = { kind = "keys", f0 = f, df = 0 }
   else
     if not ev.shiftKey then e.ksel = {} end
-    if row then C.selectObjs({ row.o }) end
+    if row and not row.paint then C.selectObjs({ row.o }) end
     T.setFrame(f)
     e.tl = { kind = "box", x0 = ev.x, y0 = ev.y, x1 = ev.x, y1 = ev.y }
   end

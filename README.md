@@ -25,6 +25,7 @@ to switch between english and turkish click the flags at the bottom left, or use
 - 3d cursor, x-ray, hide, select more than one object
 - tools on the left and shortcuts like blender, and you can change them
 - animation: a timeline with frames and keys, parents, onion skin, as many animations per model as you want
+- color panel on the right with your palette, a color picker and the paint tools
 - uvs are made automatically and line up with the pixels
 - mirror painting
 - copy a part from one sprite and paste it in another, the paint comes with it
@@ -46,11 +47,14 @@ every object is a part, like a paper doll. there are no bones.
 
 drag keys to move them, right click a key for smooth / linear / hold. for a walk, copy the pose with Ctrl+C, go to the middle frame and press Ctrl+Shift+V, it pastes it to the other side. parts need names like arm_left and arm_right for that. a looping animation goes back to the first pose by itself.
 
+you can paint on frames too. paint on a later frame with Auto Key on and that frame gets its own texture (the pink keys), good for blinking eyes or a screen. painting on the first frame changes the model itself.
+
 ### in unity
 
 1. export the model as .obj and the animations with File > Export Animation
 2. put [Aseprite3DAnim.cs](unity/Aseprite3DAnim.cs) in your project and add it to the model
 3. drop the .json on it and call `Play("walk")`, or `Sample("reload", seconds)` if your code controls the time
+4. put the _paint .png files in its "paint" list if you painted on frames, they are saved next to the .json
 
 ## keys
 
@@ -65,6 +69,7 @@ works like blender. press G, R or S and move the mouse, X / Y / Z locks it to an
 - numpad 1 front, 3 right, 7 top (with Ctrl the other side), 5 perspective / ortho, Home frame all
 - U unwrap, Shift+M mirror, Alt+Z x-ray, Ctrl+Space fullscreen
 - T timeline, Space play, K or I insert key, left / right frame, up / down jump between keys
+- PageDown / PageUp: next and previous open file
 - Ctrl+P set parent, Alt+P clear parent, Alt+R reset pose, Ctrl+Shift+V paste pose flipped
 - middle or right mouse: orbit, with Shift: pan, with Ctrl or the wheel: zoom
 - right click: menu, Shift + right click: put the 3d cursor

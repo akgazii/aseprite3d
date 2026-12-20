@@ -3,6 +3,7 @@ local A = {}
 -- Every object is a rigid part. A pose is an offset, a rotation (quaternion) and a scale around its origin,
 -- on top of the modeled position, and it carries the parts parented to it.
 -- clip = { name, len, fps, loop, tracks = { ["id"] = { { f, p, r, s, e }, ... } } }, frames start at 1
+-- The "paint" track has keys with tex, the sprite frame that is the texture from there on.
 
 local sqrt = math.sqrt
 
@@ -67,7 +68,7 @@ end
 
 function A.rest() return { p = { 0, 0, 0 }, r = { 0, 0, 0, 1 }, s = { 1, 1, 1 } } end
 local function copyPose(k)
-  return { p = { k.p[1], k.p[2], k.p[3] }, r = { k.r[1], k.r[2], k.r[3], k.r[4] }, s = { k.s[1], k.s[2], k.s[3] } }
+  return { p = { k.p[1], k.p[2], k.p[3] }, r = { k.r[1], k.r[2], k.r[3], k.r[4] }, s = { k.s[1], k.s[2], k.s[3] }, tex = k.tex }
 end
 A.copyPose = copyPose
 
@@ -87,7 +88,7 @@ function A.ensure(model)
   end
   for _, o in ipairs(model.objects) do if o.parent and (not seen[o.parent] or o.parent == o.id) then o.parent = nil end end
   for _, c in ipairs(model.anims or {}) do
-    for id in pairs(c.tracks) do if not seen[tonumber(id)] then c.tracks[id] = nil end end
+    for id in pairs(c.tracks) do if id ~= "paint" and not seen[tonumber(id)] then c.tracks[id] = nil end end
   end
   return seen
 end
@@ -206,6 +207,27 @@ function A.moveKeys(clip, keys, df)
     out[#out + 1] = { t[1], f }
   end
   return out
+end
+
+function A.hasPaint(model)
+  for _, c in ipairs(model.anims or {}) do if #A.keys(c, "paint") > 0 then return true end end
+  return false
+end
+
+-- the paint key that is on screen at f, nil before the first one
+function A.paintAt(clip, f)
+  local now
+  for _, k in ipairs(A.keys(clip, "paint")) do if k.f <= f then now = k end end
+  return now
+end
+
+-- how many keys use a sprite frame as their texture
+function A.paintUses(model, tex)
+  local n = 0
+  for _, c in ipairs(model.anims or {}) do
+    for _, k in ipairs(A.keys(c, "paint")) do if k.tex == tex then n = n + 1 end end
+  end
+  return n
 end
 
 -- every frame that has a key, sorted
@@ -461,7 +483,8 @@ local function str(s) return '"' .. s:gsub('[%c"\\]', function(c) return string.
 function A.partName(o) return (o.name:gsub("%s", "_")) end
 
 -- nil and the name if two parts would end up with the same one
-function A.toJson(model)
+-- paintName(sprite frame) gives the texture name of a paint key
+function A.toJson(model, paintName)
   local ids, used = A.byId(model), {}
   local parts = {}
   for _, e in ipairs(A.tree(model)) do
@@ -483,7 +506,11 @@ function A.toJson(model)
         tracks[#tracks + 1] = string.format('        {"part":%s,"keys":[\n%s\n        ]}', str(A.partName(e.o)), table.concat(keys, ",\n"))
       end
     end
-    anims[#anims + 1] = string.format('    {"name":%s,"fps":%s,"frames":%d,"loop":%s,"tracks":[\n%s\n    ]}', str(c.name), num(c.fps), c.len, tostring(c.loop == true), table.concat(tracks, ",\n"))
+    local paint = {}
+    for _, k in ipairs(paintName and A.keys(c, "paint") or {}) do
+      paint[#paint + 1] = string.format('{"f":%d,"tex":%s}', k.f, str(paintName(k.tex)))
+    end
+    anims[#anims + 1] = string.format('    {"name":%s,"fps":%s,"frames":%d,"loop":%s,"paint":[%s],"tracks":[\n%s\n    ]}', str(c.name), num(c.fps), c.len, tostring(c.loop == true), table.concat(paint, ","), table.concat(tracks, ",\n"))
   end
   return string.format('{\n  "parts":[\n%s\n  ],\n  "anims":[\n%s\n  ]\n}\n', table.concat(parts, ",\n"), table.concat(anims, ",\n"))
 end
