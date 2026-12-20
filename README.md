@@ -2,6 +2,10 @@ Aseprite3D
 
 aseprite extension for making and animating low poly 3d models without leaving aseprite. the open sprite is the texture, you paint right on the model with aseprites own tools and export it as .obj.
 
+its free and the whole thing is about 80 kb.
+
+![showcase](screenshots/showcase.gif)
+
 ![editor](screenshots/editor.png)
 
 ## install
@@ -37,6 +41,8 @@ to switch between english and turkish click the flags at the bottom left, or use
 ## animation
 
 every object is a part, like a paper doll. there are no bones.
+
+![animation](screenshots/animation.gif)
 
 ![timeline](screenshots/animation.png)
 
