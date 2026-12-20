@@ -1,0 +1,11 @@
+{
+  "name": "aseprite3d",
+  "displayName": "Aseprite3D",
+  "description": "Make low poly 3D models inside Aseprite and paint on them with Aseprite's own tools.",
+  "version": "1.0.0",
+  "author": { "name": "akgazi" },
+  "categories": ["Scripts"],
+  "contributes": {
+    "scripts": [ { "path": "./plugin.lua" } ]
+  }
+}
