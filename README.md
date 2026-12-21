@@ -4,6 +4,8 @@ aseprite extension for making and animating low poly 3d models without leaving a
 
 its free and the whole thing is about 80 kb.
 
+![gubor animation](screenshots/gubor.gif)
+
 ![showcase](screenshots/showcase.gif)
 
 ![editor](screenshots/editor.png)
