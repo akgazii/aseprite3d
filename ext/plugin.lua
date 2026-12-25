@@ -1,6 +1,6 @@
 local NS = "aseprite3d"
 local OLD_NS = "pikselpoli3d" -- models saved before the rename
-local lang, flags, tr
+local lang, flags, zhfont, tr
 local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline, colors
 local E = nil
 local prefs = {}
@@ -61,6 +61,7 @@ local function loadModules(plugin)
   local base = app.fs.joinPath(plugin.path, "src")
   lang = dofile(app.fs.joinPath(base, "lang.lua"))
   flags = dofile(app.fs.joinPath(base, "flags.lua"))
+  zhfont = dofile(app.fs.joinPath(base, "zhfont.lua"))
   tr = lang.tr
   mesh = dofile(app.fs.joinPath(base, "mesh.lua"))
   unwrap = dofile(app.fs.joinPath(base, "unwrap.lua"))
@@ -2193,9 +2194,14 @@ local function drawOverlays(gc, res, ox, oy, scale)
   end
 end
 
+local function paintContext(ev)
+  if lang.current == "zh" then return zhfont.wrap(ev.context) end
+  return ev.context
+end
+
 local onPaintNow
 local function onPaint(ev)
-  local gc = ev.context
+  local gc = paintContext(ev)
   if not spriteAlive(E.sprite) then
     gc.color = Color { r = 60, g = 50, b = 60, a = 255 }
     gc:fillRect(Rectangle(0, 0, gc.width, gc.height))
@@ -2244,7 +2250,7 @@ end
 local MOVING = { tl = true, orbit = true, pan = true, zoom = true, move = true, emove = true, gizmo = true }
 
 onPaintNow = function(ev)
-  local gc = ev.context
+  local gc = paintContext(ev)
   gc.antialias = false
   local scale = E.scale
   local items, tbh = buildToolbar(gc)

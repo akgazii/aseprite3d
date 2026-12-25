@@ -117,7 +117,7 @@ function P.draw(gc, x0, y0, w, h)
     local ok = pcall(function() gc:drawThemeImage("tool_" .. t[1], Point(r.x + 4, r.y + 1)) end)
     if not ok then
       gc.color = text
-      gc:fillText(tr(t[2]):sub(1, 1), r.x + 9, r.y + 5)
+      gc:fillText(tr(t[2]):match("^[\1-\127\194-\244][\128-\191]*"), r.x + 9, r.y + 5)
     end
   end
   y = y + 24

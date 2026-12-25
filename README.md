@@ -2,7 +2,9 @@ Aseprite3D
 
 aseprite extension for making and animating low poly 3d models without leaving aseprite. the open sprite is the texture, you paint right on the model with aseprites own tools and export it as .obj.
 
-its free and the whole thing is about 80 kb.
+its free and the whole thing is about 100 kb.
+
+![revolver animations](screenshots/revolver.gif)
 
 ![gubor animation](screenshots/gubor.gif)
 
@@ -19,7 +21,9 @@ its free and the whole thing is about 80 kb.
 
 the first time you import or export aseprite asks for file permission, tick "give full trust to this script" and allow it.
 
-to switch between english, turkish and french click the flags at the bottom left, or use the View menu.
+its in english, turkish, french, spanish, german and chinese. to switch click the flags at the bottom left, or use the View menu.
+
+![languages](screenshots/languages.gif)
 
 ## what it does
 

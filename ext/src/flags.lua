@@ -4,6 +4,8 @@ local COLORS = {
   w = Color { r = 252, g = 251, b = 243 },
   r = Color { r = 157, g = 67, b = 67 },
   b = Color { r = 13, g = 47, b = 135 },
+  y = Color { r = 232, g = 188, b = 72 },
+  k = Color { r = 24, g = 22, b = 28 },
 }
 
 local function build(rows)
@@ -63,6 +65,57 @@ F.fr = build {
   "bbbbbwwwwrrrrr",
   "bbbbbwwwwrrrrr",
   "bbbbbwwwwrrrrr",
+}
+
+F.es = build {
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "yyyyyyyyyyyyyy",
+  "yyyrryyyyyyyyy",
+  "yyrwwryyyyyyyy",
+  "yyrwwryyyyyyyy",
+  "yyyrryyyyyyyyy",
+  "yyyyyyyyyyyyyy",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+}
+
+F.de = build {
+  "kkkkkkkkkkkkkk",
+  "kkkkkkkkkkkkkk",
+  "kkkkkkkkkkkkkk",
+  "kkkkkkkkkkkkkk",
+  "kkkkkkkkkkkkkk",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "yyyyyyyyyyyyyy",
+  "yyyyyyyyyyyyyy",
+  "yyyyyyyyyyyyyy",
+  "yyyyyyyyyyyyyy",
+  "yyyyyyyyyyyyyy",
+}
+
+F.zh = build {
+  "rrrrrrrrrrrrrr",
+  "rrrrrrryrrrrrr",
+  "rrryrrrryrrrrr",
+  "rrryrrrrrrrrrr",
+  "ryyyyyrrrrrrrr",
+  "rryyyrrryrrrrr",
+  "rryryrryrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
 }
 
 return F
