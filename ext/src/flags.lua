@@ -48,4 +48,21 @@ F.tr = build {
   "rrrrrrrrrrrrrr",
 }
 
+F.fr = build {
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+  "bbbbbwwwwrrrrr",
+}
+
 return F

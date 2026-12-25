@@ -2,7 +2,7 @@
   "name": "aseprite3d",
   "displayName": "Aseprite3D",
   "description": "Make and animate low poly 3D models inside Aseprite and paint on them with Aseprite's own tools.",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "author": { "name": "akgazi" },
   "categories": ["Scripts"],
   "contributes": {

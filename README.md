@@ -19,7 +19,7 @@ its free and the whole thing is about 80 kb.
 
 the first time you import or export aseprite asks for file permission, tick "give full trust to this script" and allow it.
 
-to switch between english and turkish click the flags at the bottom left, or use the View menu.
+to switch between english, turkish and french click the flags at the bottom left, or use the View menu.
 
 ## what it does
 
