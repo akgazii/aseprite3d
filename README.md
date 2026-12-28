@@ -110,4 +110,10 @@ only tested on aseprite 1.3.8 on windows.
 
 if you change the code, `python build.py` makes the extension file again.
 
+## license
+
+[MIT + Commons Clause](LICENSE). use it, change it and share it for free, just keep my name and the license in there. you cant sell it. if you want to sell it, write me on discord first and we agree on a share.
+
+what you make with it is yours, you can sell your models and games. the chinese font has its own license, [OFL](ext/src/OFL.txt).
+
 made by akgazi, discord: akgazii
