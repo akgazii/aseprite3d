@@ -1,8 +1,8 @@
 Aseprite3D
 
-aseprite extension for making and animating low poly 3d models without leaving aseprite. the open sprite is the texture, you paint right on the model with aseprites own tools and export it as .obj.
+aseprite extension for making and animating low poly 3d models without leaving aseprite. the open sprite is the texture, you paint right on the model with aseprites own tools and export it as .glb or .obj.
 
-its free and the whole thing is about 100 kb.
+its free and the whole thing is about 120 kb.
 
 ![revolver animations](screenshots/revolver.gif)
 
@@ -40,13 +40,18 @@ its in english, turkish, french, spanish, german and chinese. to switch click th
 - mirror painting
 - copy a part from one sprite and paste it in another, the paint comes with it
 - the model is saved inside the sprite, and ctrl+z works on it too
-- exports .obj + .mtl + .png, every object stays a separate part
+- exports .glb with the model, texture and animations in one file
+- exports .obj + .mtl + .png too, every object stays a separate part
+- reference images: put a picture in the scene from the front, side or top and model over it
+- uv editor: move, turn, flip or resize the pieces, the paint goes with them
+- turning gif of your model, File > Export Turning GIF
+- touchpad mode, and you can fly around with WASD
 
 ![mesh menu](screenshots/menu.png)
 
 ## animation
 
-every object is a part, like a paper doll. there are no bones.
+every object is a part, like a paper doll. there are no bones, but there is IK.
 
 ![animation](screenshots/animation.gif)
 
@@ -57,9 +62,15 @@ every object is a part, like a paper doll. there are no bones.
 3. press T to open the timeline, pick a frame, move or rotate parts with G and R. keys are made by themselves
 4. Space plays it
 
+turn on IK with Shift+I and move a hand or a foot, the two parts above it bend by themselves. the hand needs to be a child of the lower arm, and the lower arm a child of the upper arm.
+
 drag keys to move them, right click a key for smooth / linear / hold. for a walk, copy the pose with Ctrl+C, go to the middle frame and press Ctrl+Shift+V, it pastes it to the other side. parts need names like arm_left and arm_right for that. a looping animation goes back to the first pose by itself.
 
 you can paint on frames too. paint on a later frame with Auto Key on and that frame gets its own texture (the pink keys), good for blinking eyes or a screen. painting on the first frame changes the model itself.
+
+### export
+
+File > Export glTF (.glb) puts everything in one file and it plays in blender, godot, three.js and so on. only the paint on frames is not in there, glb cant change textures over time.
 
 ### in unity
 
@@ -81,6 +92,9 @@ works like blender. press G, R or S and move the mouse, X / Y / Z locks it to an
 - numpad 1 front, 3 right, 7 top (with Ctrl the other side), 5 perspective / ortho, Home frame all
 - U unwrap, Shift+M mirror, Alt+Z x-ray, Ctrl+Space fullscreen
 - T timeline, Space play, K or I insert key, left / right frame, up / down jump between keys
+- arrow keys slide the view when the timeline is closed
+- Shift+F fly around (WASD, Q / E down and up), Shift+U uv editor, Shift+I IK
+- touchpad (turn it on in the View menu): two fingers turn, with Shift move, pinch or Ctrl zoom
 - PageDown / PageUp: next and previous open file
 - Ctrl+P set parent, Alt+P clear parent, Alt+R reset pose, Ctrl+Shift+V paste pose flipped
 - middle or right mouse: orbit, with Shift: pan, with Ctrl or the wheel: zoom

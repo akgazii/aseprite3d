@@ -1,10 +1,11 @@
 local NS = "aseprite3d"
 local OLD_NS = "pikselpoli3d" -- models saved before the rename
 local lang, flags, zhfont, tr
-local mesh, unwrap, render, objio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline, colors
+local mesh, unwrap, render, objio, glbio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline, colors
 local E = nil
 local prefs = {}
 local startModal, startLoopCut, startSlide
+local more = {} -- lua allows 200 locals in a file, the newer functions live in here
 
 local ACTIONS = {
   { "select", "Select Box", "W" }, { "move", "Move", "G" }, { "rotate", "Rotate", "R" }, { "scale", "Scale", "S" },
@@ -26,6 +27,7 @@ local ACTIONS = {
   { "pasteflip", "Paste Pose Flipped", "Ctrl+Shift+V" }, { "resetpose", "Reset Pose", "Alt+R" },
   { "nextfile", "Next File", "PageDown" }, { "prevfile", "Previous File", "PageUp" },
   { "parent", "Set Parent", "Ctrl+P" }, { "unparent", "Clear Parent", "Alt+P" },
+  { "fly", "Fly Around", "Shift+F" }, { "uvedit", "UV Editor", "Shift+U" }, { "ik", "IK", "Shift+I" },
 }
 local RUN = {}
 
@@ -67,6 +69,7 @@ local function loadModules(plugin)
   unwrap = dofile(app.fs.joinPath(base, "unwrap.lua"))
   render = dofile(app.fs.joinPath(base, "render.lua"))
   objio = dofile(app.fs.joinPath(base, "objio.lua"))
+  glbio = dofile(app.fs.joinPath(base, "glbio.lua"))
   edit = dofile(app.fs.joinPath(base, "edit.lua"))
   pick = dofile(app.fs.joinPath(base, "pick.lua"))
   gizmo = dofile(app.fs.joinPath(base, "gizmo.lua"))
@@ -79,8 +82,17 @@ local function loadModules(plugin)
   ops = dofile(app.fs.joinPath(base, "ops.lua"))
   icons = dofile(app.fs.joinPath(base, "icons.lua"))
   anim = dofile(app.fs.joinPath(base, "anim.lua"))
+  glbio.init(tr, anim)
   timeline = dofile(app.fs.joinPath(base, "timeline.lua"))
   colors = dofile(app.fs.joinPath(base, "colors.lua"))
+  more.refs = dofile(app.fs.joinPath(base, "refs.lua"))
+  more.refs.init(render)
+  more.spin = dofile(app.fs.joinPath(base, "spin.lua"))
+  more.spin.init(render, anim)
+  more.ik = dofile(app.fs.joinPath(base, "ik.lua"))
+  more.ik.init(anim)
+  more.uvops = dofile(app.fs.joinPath(base, "uvops.lua"))
+  more.uvedit = dofile(app.fs.joinPath(base, "uvedit.lua"))
 end
 
 local function activeSprite() return app.sprite or app.activeSprite end
@@ -1127,6 +1139,127 @@ local function exportObj()
   repaint()
 end
 
+local function exportGlb()
+  local spr = E.sprite
+  local def = spr.filename ~= "" and (spr.filename:gsub("%.[^%.\\/]*$", "") .. ".glb") or "model.glb"
+  local d = Dialog { title = tr("Export GLB") }
+  d:file { id = "path", label = tr("File:"), save = true, filename = def, filetypes = { "glb" } }
+  d:label { text = tr("Model, texture and animations in one file.") }
+  if anim.hasPaint(E.model) then
+    d:newrow()
+    d:label { text = tr("Paint keys are not included.") }
+  end
+  d:button { id = "ok", text = tr("Export"), focus = true }
+  d:button { id = "cancel", text = tr("Cancel") }
+  d:show()
+  if not d.data.ok or not d.data.path or d.data.path == "" then return end
+  refreshTexture(anim.hasPaint(E.model) and 1 or nil)
+  local ok, res = glbio.export(E.model, d.data.path, E.texImg, E.cutout)
+  if ok then setStatus(tr("Exported: %s", res)) else app.alert(res) end
+  repaint()
+end
+
+function more.exportSpin()
+  local spr = E.sprite
+  local def = spr.filename ~= "" and (spr.filename:gsub("%.[^%.\\/]*$", "") .. ".gif") or "model.gif"
+  local clip = E.anim and timeline.clip()
+  local d = Dialog { title = tr("Export Turning GIF") }
+  d:file { id = "path", label = tr("File:"), save = true, filename = def, filetypes = { "gif" } }
+  d:combobox { id = "size", label = tr("Size"), option = "256", options = { "64", "128", "256", "384", "512" } }
+  d:slider { id = "secs", label = tr("Seconds"), min = 1, max = 10, value = 3 }
+  d:check { id = "back", text = tr("Background"), selected = true }
+  if clip then d:check { id = "play", text = tr("Play the animation: %s", clip.name), selected = true } end
+  d:button { id = "ok", text = tr("Export"), focus = true }
+  d:button { id = "cancel", text = tr("Cancel") }
+  d:show()
+  if not d.data.ok or not d.data.path or d.data.path == "" then return end
+  local path = d.data.path:gsub("%.[^%.\\/]*$", "") .. ".gif"
+  refreshTexture()
+  E.busy = true
+  local B = render.BG
+  local ok, res = pcall(more.spin.make, E.model, E.tex, path, { size = tonumber(d.data.size), frames = d.data.secs * 20, fps = 20, yaw = E.cam.yaw,
+    pitch = math.max(math.rad(-60), math.min(math.rad(60), E.cam.pitch)), light = E.light, cutout = E.cutout, clip = d.data.play and clip or nil,
+    back = d.data.back and Color { r = B[1], g = B[2], b = B[3], a = 255 } or nil })
+  E.busy = nil
+  app.sprite = spr
+  E.texDirty = true
+  if ok and res then setStatus(tr("Exported: %s", path)) else app.alert(ok and tr("Could not write %s", path) or tostring(res)) end
+  repaint()
+end
+
+-- the window of one reference picture, everything changes while you drag
+function more.editRef(ref, new)
+  local before = mesh.copy(ref)
+  local views = { [tr("Front View")] = "front", [tr("Right View")] = "side", [tr("Top View")] = "top" }
+  local now
+  for k, v in pairs(views) do if v == ref.view then now = k end end
+  local d
+  local function change()
+    local v = d.data
+    ref.view = views[v.view]
+    ref.size, ref.alpha = v.size / 20, math.floor(v.alpha * 2.55 + 0.5)
+    ref.x, ref.y, ref.z = v.x / 20, v.y / 20, v.z / 20
+    repaint()
+  end
+  d = Dialog { title = tr("Reference Image") }
+  d:combobox { id = "view", label = tr("View"), option = now, options = { tr("Front View"), tr("Right View"), tr("Top View") }, onchange = change }
+  d:slider { id = "size", label = tr("Size"), min = 2, max = 200, value = math.floor(ref.size * 20 + 0.5), onchange = change }
+  d:slider { id = "alpha", label = tr("Opacity"), min = 5, max = 100, value = math.floor(ref.alpha / 2.55 + 0.5), onchange = change }
+  for _, k in ipairs({ "x", "y", "z" }) do
+    d:slider { id = k, label = k:upper(), min = -100, max = 100, value = math.floor(ref[k] * 20 + 0.5), onchange = change }
+  end
+  d:button { id = "ok", text = tr("OK"), focus = true }
+  d:button { id = "remove", text = tr("Delete") }
+  d:show()
+  if d.data.remove or new and not d.data.ok then
+    for i, x in ipairs(E.model.refs) do if x == ref then table.remove(E.model.refs, i) break end end
+  elseif not d.data.ok then
+    for k, v in pairs(before) do ref[k] = v end
+  end
+  saveModel(tr("3D: reference"))
+  repaint()
+end
+
+function more.addRef()
+  local d = Dialog { title = tr("Reference Image") }
+  d:file { id = "path", label = tr("File:"), open = true, filetypes = { "png", "jpg", "jpeg", "bmp", "gif", "webp", "aseprite" } }
+  d:button { id = "ok", text = tr("OK"), focus = true }
+  d:button { id = "cancel", text = tr("Cancel") }
+  d:show()
+  local path = d.data.path
+  if not d.data.ok or not path or path == "" then return end
+  more.refs.forget(path)
+  if not more.refs.image(path) then
+    app.alert(tr("Could not open %s", path))
+    return
+  end
+  local mn, mx = { -0.5, 0, -0.5 }, { 0.5, 2, 0.5 }
+  for _, o in ipairs(E.model.objects) do
+    local a, b = mesh.bounds(o)
+    for k = 1, 3 do mn[k], mx[k] = math.min(mn[k], a[k]), math.max(mx[k], b[k]) end
+  end
+  E.model.refs = E.model.refs or {}
+  local ref = { path = path, view = "front", x = 0, y = 1, z = math.floor(mn[3] * 4) / 4 - 0.5, size = 2, alpha = 180 }
+  for _, x in ipairs(E.model.refs) do
+    if x.view == "front" then ref.view, ref.x, ref.z = "side", math.floor(mn[1] * 4) / 4 - 0.5, 0 end
+  end
+  table.insert(E.model.refs, ref)
+  more.editRef(ref, true)
+end
+
+function more.menuRefs()
+  local items = { { text = tr("Add Picture..."), action = more.addRef } }
+  local list = E.model.refs or {}
+  if #list > 0 then
+    items[2] = { text = tr("Show"), check = not E.noRefs, action = function() E.noRefs = not E.noRefs end }
+    items[3] = { sep = true }
+  end
+  for _, ref in ipairs(list) do
+    items[#items + 1] = { text = app.fs.fileName(ref.path) .. "...", action = function() more.editRef(ref) end }
+  end
+  return items
+end
+
 local function exportAnim()
   local painted, base = {}, "model"
   local function paintName(tex)
@@ -1359,7 +1492,7 @@ local function fileName(s, max)
 end
 
 -- open files, a page at a time
-local menuFiles
+local menuFiles, openMenuAtMouse
 menuFiles = function(page)
   local list, items, n = openFiles(), {}, 20
   local now = 1
@@ -1400,6 +1533,7 @@ local function menuAdd()
     { text = tr("Sphere"), action = function() addShape("sphere") end },
     { text = tr("Torus"), action = function() addShape("torus") end },
     { sep = true },
+    { text = tr("Reference Image..."), action = function() if #(E.model.refs or {}) > 0 then openMenuAtMouse(more.menuRefs()) else more.addRef() end end },
     { text = tr("Import Wavefront (.obj)..."), action = function() importObj() end },
   }
 end
@@ -1499,6 +1633,7 @@ end
 local function menuUV()
   local items = {
     { text = tr("Unwrap"), key = keyFor("unwrap"), action = reunwrap },
+    { text = tr("UV Editor"), key = keyFor("uvedit"), check = E.uv, action = function() RUN.uvedit() end },
     { text = tr("UV Layout Layer"), action = drawUVLayout },
     { sep = true },
   }
@@ -1513,7 +1648,9 @@ local function menuFile()
   return {
     { text = tr("Import Wavefront (.obj)..."), action = function() importObj() end },
     { text = tr("Export Wavefront (.obj)..."), action = exportObj },
+    { text = tr("Export glTF (.glb)..."), action = exportGlb },
     { text = tr("Export Animation (.json)..."), action = exportAnim },
+    { text = tr("Export Turning GIF..."), action = more.exportSpin },
     { sep = true },
     { text = tr("Keyboard Shortcuts..."), action = function() E.panel = {} end },
   }
@@ -1544,6 +1681,11 @@ local function menuView()
       E.colors = not E.colors
       prefs.colors = E.colors
     end },
+    { text = tr("Touchpad"), check = prefs.touchpad, action = function()
+      prefs.touchpad = not prefs.touchpad
+      E.msg = prefs.touchpad and tr("Two fingers turn, Shift moves, Ctrl or pinch zooms") or nil
+    end },
+    { text = tr("Fly Around"), key = keyFor("fly"), action = function() RUN.fly() end },
     { text = tr("Alpha Clip"), check = E.cutout, action = function() E.cutout = not E.cutout end },
     { sep = true },
   }
@@ -1664,7 +1806,7 @@ local function openMenu(it, tbh)
   E.menu = { owner = it.id, items = items, x = it.x, y = tbh - 2 }
 end
 
-local function openMenuAtMouse(items)
+openMenuAtMouse = function(items)
   local h = E.hover or { 60, 60 }
   E.menu = { owner = "mouse", items = items, x = h[1], y = h[2] }
   repaint()
@@ -1929,6 +2071,10 @@ local function grabbed(rest)
 end
 
 local function poseFrom(kind, info, probes)
+  if E.ik and kind == "move" and #info == 1 then
+    local o = anim.byId(E.model)[info[1].id]
+    if o and more.ik.solve(E.model, timeline.clip(), E.frame, E.tmp, o, probes[1]) then return end
+  end
   for id, k in pairs(anim.release(info, probes, kind)) do E.tmp[id] = k end
 end
 
@@ -2222,7 +2368,7 @@ end
 -- Selecting, menus and tools ask for a repaint too, they don't need a new picture.
 local function pictureChanged(model, W, H)
   local c = E.cam
-  local old, new = E.picture or {}, { W, H, c.tx, c.ty, c.tz, c.yaw, c.pitch, c.dist, c.fov, c.ortho, E.light or false, E.cutout or false }
+  local old, new = E.picture or {}, { W, H, c.tx, c.ty, c.tz, c.yaw, c.pitch, c.dist, c.fov, c.ortho, E.light or false, E.cutout or false, not E.noRefs and more.refs.key(E.model.refs) or "" }
   local n = #new
   for _, o in ipairs(model.objects) do
     new[n + 1], new[n + 2], new[n + 3], new[n + 4] = o.hidden or false, o.doubleSided or false, #o.verts, #o.faces
@@ -2261,10 +2407,12 @@ onPaintNow = function(ev)
   view.h = math.max(16, view.h - tlh)
   local cw = colors.width(gc.width)
   view.w = view.w - cw
+  local uw = more.uvedit.width(view.w)
+  view.w = view.w - uw
   E.view = view
   if E.texFrame ~= textureFrame() then E.texDirty = true end
   -- bigger pixels while something moves if full quality can't keep up
-  if MOVING[E.drag] or E.modal or E.camTween or E.playing then
+  if MOVING[E.drag] or E.fly or E.modal or E.camTween or E.playing then
     if not E.fast then
       E.fast = scale
       while E.fast < 6 and (E.cost or 0) * (view.w / E.fast) * (view.h / E.fast) > 0.025 do E.fast = E.fast + 1 end
@@ -2307,8 +2455,11 @@ onPaintNow = function(ev)
       E.lastImg.bytes = res.bytes
     end
     local c = E.cam
-    local key = table.concat({ W, H, c.tx, c.ty, c.tz, c.yaw, c.pitch, c.dist, c.fov, tostring(c.ortho) }, " ")
-    if key ~= E.bgKey then E.bgKey, E.bgImg = key, render.background(c, W, H) end
+    local key = table.concat({ W, H, c.tx, c.ty, c.tz, c.yaw, c.pitch, c.dist, c.fov, tostring(c.ortho), not E.noRefs and more.refs.key(E.model.refs) or "" }, " ")
+    if key ~= E.bgKey then
+      E.bgKey, E.bgImg = key, render.background(c, W, H)
+      if not E.noRefs then more.refs.draw(E.bgImg, E.model.refs, c, W, H) end
+    end
     E.cost = (os.clock() - t0) / (W * H)
     E.dirty3d = false
   end
@@ -2320,7 +2471,8 @@ onPaintNow = function(ev)
     gc:drawImage(E.lastImg, Rectangle(0, 0, l.w, l.h), Rectangle(view.x + l.x * scale, view.y + l.y * scale, l.w * scale, l.h * scale))
   end
   drawOverlays(gc, E.last, view.x, view.y, scale)
-  if cw > 0 then colors.draw(gc, view.x + view.w, view.y, cw, view.h) else E.colorRect, E.colorAreas = nil, nil end
+  if uw > 0 then more.uvedit.draw(gc, view.x + view.w, view.y, uw, view.h) else E.uvRect = nil end
+  if cw > 0 then colors.draw(gc, view.x + view.w + uw, view.y, cw, view.h) else E.colorRect, E.colorAreas = nil, nil end
   drawToolbar(gc, items, tbh)
   if E.anim then timeline.draw(gc, view.y + view.h, tlh, rows) else E.tlRect, E.tlButtons = nil, nil end
   drawStatus(gc, view.y + view.h + tlh, gc.height - (view.y + view.h + tlh))
@@ -2946,6 +3098,67 @@ local function placeCursor(lx, ly)
   E.msg = string.format("X %.3f  Y %.3f  Z %.3f", p[1], p[2], p[3])
 end
 
+-- ---- flying: the mouse looks, WASD moves, Q and E go down and up ----
+
+more.keys = { W = { 0, 0, 1 }, S = { 0, 0, -1 }, A = { -1, 0, 0 }, D = { 1, 0, 0 }, E = { 0, 1, 0 }, Q = { 0, -1, 0 },
+  Up = { 0, 0, 1 }, Down = { 0, 0, -1 }, Left = { -1, 0, 0 }, Right = { 1, 0, 0 } }
+
+-- the camera turns around its target, for looking around the eye has to stay where it is
+function more.flyLook(dyaw, dpitch)
+  local cam = E.cam
+  local a = render.setup(cam, 10, 10)
+  cam.yaw = cam.yaw - dyaw
+  cam.pitch = math.max(math.rad(-89), math.min(math.rad(89), cam.pitch + dpitch))
+  local b = render.setup(cam, 10, 10)
+  cam.tx, cam.ty, cam.tz = cam.tx + a.ex - b.ex, cam.ty + a.ey - b.ey, cam.tz + a.ez - b.ez
+  repaint()
+end
+
+function more.stopFly()
+  if not E.fly then return end
+  E.fly.timer:stop()
+  E.fly, E.msg = nil, nil
+  repaint()
+end
+
+function more.startFly()
+  if E.fly then return more.stopFly() end
+  E.menu, E.drag, E.modal = nil, nil, nil
+  E.cam.ortho = false
+  local f = { keys = {}, speed = 2, x = E.hover and E.hover[1], y = E.hover and E.hover[2] }
+  E.fly = f
+  E.msg = tr("Fly: WASD moves, Q / E down and up, wheel speed, click or Esc stops")
+  f.timer = Timer { interval = 1 / 60, ontick = function()
+    if not E or E.fly ~= f then f.timer:stop() return end
+    local m, now = { 0, 0, 0 }, os.clock()
+    for k, t in pairs(f.keys) do
+      -- without a key up event a key counts until its repeats stop
+      if not f.ups and now - t > 0.6 then f.keys[k] = nil else for i = 1, 3 do m[i] = m[i] + more.keys[k][i] end end
+    end
+    if m[1] == 0 and m[2] == 0 and m[3] == 0 then return end
+    local S, cam, step = render.setup(E.cam, 10, 10), E.cam, f.speed / 60
+    cam.tx = cam.tx + (S.rx * m[1] + S.fx * m[3]) * step
+    cam.ty = cam.ty + (m[2] + S.fy * m[3]) * step
+    cam.tz = cam.tz + (S.rz * m[1] + S.fz * m[3]) * step
+    repaint()
+  end }
+  f.timer:start()
+  repaint()
+end
+
+function more.onKeyUp(ev)
+  if not E or not E.fly then return end
+  E.fly.ups = true
+  local k = keyName(ev)
+  if k then E.fly.keys[k] = nil end
+end
+
+function more.onMagnify(ev)
+  if not E or not E.view then return end
+  E.cam.dist = math.max(0.1, math.min(60, E.cam.dist / math.max(0.2, 1 + (ev.magnification or 0))))
+  repaint()
+end
+
 local function onMouseDown(ev)
   if not spriteAlive(E.sprite) or not E.view then return end
   E.mx, E.my = ev.x, ev.y
@@ -2954,6 +3167,7 @@ local function onMouseDown(ev)
   E.drag, E.grab = nil, nil
   E.downButton, E.downX, E.downY = ev.button, ev.x, ev.y
   if E.panel then return panelClick(ev.x, ev.y) end
+  if E.fly then return more.stopFly() end
   if E.modal then
     if ev.button == MouseButton.LEFT then
       updateModal()
@@ -2976,6 +3190,11 @@ local function onMouseDown(ev)
     return
   end
   if colors.over(ev.x, ev.y) then return colors.down(ev) end
+  if more.uvedit.over(ev.x, ev.y) then
+    more.uvedit.down(ev)
+    repaint()
+    return
+  end
   if not inView(ev.x, ev.y) then
     for _, r in ipairs(E.flagRects or {}) do
       if inRect(ev.x, ev.y, r) then
@@ -3085,6 +3304,17 @@ local function onMouseMove(ev)
     E.dlg:repaint()
     return
   end
+  if E.fly then
+    local f = E.fly
+    if f.x then more.flyLook((ev.x - f.x) * 0.006, (ev.y - f.y) * 0.006) end
+    f.x, f.y = ev.x, ev.y
+    return
+  end
+  if E.drag == "uv" then
+    more.uvedit.move(ev)
+    repaint()
+    return
+  end
   if E.drag == "tl" then return timeline.move(ev) end
   if E.drag == "color" then return colors.move(ev) end
   if E.drag == "gizmo" then
@@ -3176,6 +3406,12 @@ end
 
 local function onMouseUp(ev)
   if E.modal then return end
+  if E.drag == "uv" then
+    E.drag = nil
+    more.uvedit.up()
+    repaint()
+    return
+  end
   if E.drag == "tl" then
     E.drag = nil
     timeline.up()
@@ -3241,6 +3477,29 @@ local function onWheel(ev)
   end
   if timeline.overTimeline() then return timeline.wheel(ev) end
   if colors.over(ev.x, ev.y) then return colors.wheel(ev) end
+  if more.uvedit.over(ev.x, ev.y) then
+    more.uvedit.wheel(ev)
+    return repaint()
+  end
+  if E.fly then
+    E.fly.speed = math.max(0.2, math.min(20, E.fly.speed * (d < 0 and 1.2 or 1 / 1.2)))
+    E.msg = tr("Speed %.1f", E.fly.speed)
+    return repaint()
+  end
+  if prefs.touchpad and not ev.ctrlKey then
+    local cam, dx = E.cam, ev.deltaX or 0
+    if ev.shiftKey and E.last then
+      -- windows turns Shift + scroll sideways by itself
+      local S, k = E.last.S, render.worldPerPixel(E.last.S, cam.dist) / E.last.scale * 20
+      cam.tx = cam.tx + S.rx * dx * k - S.ux * d * k
+      cam.ty = cam.ty - S.uy * d * k
+      cam.tz = cam.tz + S.rz * dx * k - S.uz * d * k
+    else
+      cam.yaw = cam.yaw + dx * 0.12
+      cam.pitch = math.max(math.rad(-89), math.min(math.rad(89), cam.pitch + d * 0.12))
+    end
+    return repaint()
+  end
   E.cam.dist = math.max(0.1, math.min(60, E.cam.dist * (1.12 ^ d)))
   repaint()
 end
@@ -3305,6 +3564,33 @@ RUN.mirror = function() E.mirror = not E.mirror end
 RUN.frame = frameCamera
 RUN.ortho = function() E.cam.ortho = not E.cam.ortho end
 RUN.full = toggleFull
+RUN.fly = more.startFly
+
+-- the arrows belong to the timeline while it is open, without it they slide the view
+function more.slide(dx, dy)
+  if not E.last then return end
+  local S, cam = E.last.S, E.cam
+  local k = cam.dist * 0.06
+  cam.tx = cam.tx + (S.rx * dx + S.ux * dy) * k
+  cam.ty = cam.ty + S.uy * dy * k
+  cam.tz = cam.tz + (S.rz * dx + S.uz * dy) * k
+end
+for id, d in pairs({ prevframe = { -1, 0 }, nextframe = { 1, 0 }, nextkey = { 0, 1 }, prevkey = { 0, -1 } }) do
+  local run = RUN[id]
+  RUN[id] = function() if E.anim then run() else more.slide(d[1], d[2]) end end
+end
+RUN.uvedit = function()
+  E.uv = not E.uv
+  if E.uv then
+    if E.anim then timeline.toggle() end
+    if E.mode ~= "edit" and selectedObj() then toggleMode() end
+    setSelectMode("face")
+  end
+end
+RUN.ik = function()
+  E.ik = not E.ik
+  E.msg = E.ik and tr("IK on: move a hand or foot, the parts above it bend") or tr("IK off")
+end
 for _, v in ipairs({ "front", "back", "right", "left", "top", "bottom" }) do
   RUN[v] = function() lookFrom(v:upper()) end
 end
@@ -3319,6 +3605,12 @@ local function onKeyDown(ev)
   if E.modal then
     stop()
     return modalKey(ev)
+  end
+  if E.fly then
+    stop()
+    local k = keyName(ev)
+    if more.keys[k] then E.fly.keys[k] = os.clock() elseif k == "Esc" or chordOf(ev) == keyFor("fly") then more.stopFly() end
+    return
   end
   local chord = chordOf(ev)
   if not chord then return end
@@ -3341,6 +3633,7 @@ end
 local function closeEditor()
   if not E then return end
   timeline.stop()
+  if E.fly then E.fly.timer:stop() end
   if E.colorListener then
     pcall(function() app.events:off(E.colorListener) end)
     pcall(function() app.events:off(E.colorListener2) end)
@@ -3404,10 +3697,10 @@ local function openEditor(plugin)
   E.dlg = dlg
   dlg:canvas { id = "view", width = 600, height = 380, hexpand = true, vexpand = true,
     onpaint = onPaint, onmousedown = onMouseDown, onmousemove = onMouseMove,
-    onmouseup = onMouseUp, onwheel = onWheel, onkeydown = onKeyDown }
+    onmouseup = onMouseUp, onwheel = onWheel, onkeydown = onKeyDown, onkeyup = more.onKeyUp, ontouchmagnify = more.onMagnify }
 
   E.siteListener = app.events:on("sitechange", function()
-    if not E then return end
+    if not E or E.busy then return end
     local s = activeSprite()
     if s and (s ~= E.sprite or not spriteAlive(E.sprite)) then
       bindSprite(s)
@@ -3431,7 +3724,7 @@ function init(plugin)
   loadModules(plugin)
   timeline.init({
     state = function() return E end, save = saveModel, repaint = repaint, later = later, keyFor = keyFor,
-    selObjs = selObjs, active = selectedObj, selectedCenter = selectedCenter, toggleMode = toggleMode, export = exportAnim,
+    selObjs = selObjs, active = selectedObj, selectedCenter = selectedCenter, toggleMode = toggleMode, export = exportAnim, ik = function() RUN.ik() end,
     selectObjs = function(list, active) clearSel() selectObjs(list, active) end,
     openMenu = function(items, x, y) E.menu = { owner = "timeline", items = items, x = x, y = y } end,
     color = themeColor, rect = themeRect, triangle = triangle, proj = gizmo.proj, outline = outline,
@@ -3441,6 +3734,24 @@ function init(plugin)
     state = function() return E end, color = themeColor, rect = themeRect, triangle = triangle,
     paintTool = function() setTool("paint") end,
   }, tr)
+  more.uvedit.init({
+    state = function() return E end, active = selectedObj, save = saveModel, color = themeColor, rect = themeRect,
+    cel = function()
+      local l = app.layer
+      return l and l.isImage and l.isEditable and l.sprite == E.sprite and l:cel(textureFrame()) or nil
+    end,
+    pick = function(o, faces, add)
+      if not o then return clearSel() end
+      local old = add and E.fsel or {}
+      if E.mode ~= "edit" then E.mode = "edit" end
+      for i, x in ipairs(E.model.objects) do if x == o then E.sel = i end end
+      E.osel, E.smode = {}, "face"
+      clearSel()
+      for fi in pairs(old) do E.fsel[fi] = true end
+      for fi in pairs(faces) do E.fsel[fi] = true end
+      syncSel("face")
+    end,
+  }, more.uvops, tr)
   prefs = plugin.preferences
   lang.current = prefs.lang or "en"
   local group = "view_new"

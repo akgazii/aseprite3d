@@ -440,6 +440,7 @@ function T.menu()
     { text = tr("Onion Skin"), check = e.onion, action = function() e.onion = not e.onion end },
     { sep = true },
     { text = tr("Insert Key"), key = C.keyFor("key"), action = T.insertKey },
+    { text = tr("IK"), key = C.keyFor("ik"), check = e.ik, action = C.ik },
     { text = tr("Auto Key"), check = e.autokey, action = function() e.autokey = not e.autokey end },
     { text = tr("Copy Pose"), key = C.keyFor("copy"), action = T.copy },
     { text = tr("Paste Pose"), key = C.keyFor("paste"), action = function() T.paste(false) end },
