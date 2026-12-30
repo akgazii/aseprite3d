@@ -84,14 +84,14 @@ function T.play()
   if e.playing then T.stop() return C.repaint() end
   e.tmp, e.msg = {}, nil
   if not T.clip().loop and e.frame >= T.clip().len then e.frame = 1 end
-  -- os.clock only follows real time on windows
+  -- os.clock only follows real time on windows, elsewhere it counts the work: that is the time a slow frame took
   local real = app.fs.pathSeparator == "\\"
   local last = os.clock()
   local timer
   timer = Timer { interval = 1 / 30, ontick = function()
     if E() ~= e or e.playing ~= timer then timer:stop() return end
     local clip, now = T.clip(), os.clock()
-    e.frame = e.frame + (real and math.min(0.5, now - last) or 1 / 30) * clip.fps
+    e.frame = e.frame + math.min(0.5, real and now - last or math.max(1 / 30, now - last)) * clip.fps
     last = now
     if clip.loop then
       e.frame = (e.frame - 1) % clip.len + 1

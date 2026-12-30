@@ -165,10 +165,41 @@ local function setStatus(msg)
   E.msg = msg
 end
 
+-- Linux can send mouse moves faster than the view is drawn and then it lags behind the mouse.
+-- Moves in between only change the state, the next picture shows all of them.
+if app.os then more.linux = app.os.linux == true else more.linux = app.fs.pathSeparator == "/" end
+function more.redraw()
+  local e = E
+  if not (more.linux and more.inMove) then return e.dlg:repaint() end
+  if e.waitPaint then e.latePaint = true return end
+  e.dlg:repaint()
+  local t
+  t = Timer { interval = math.max(1 / 60, math.min(0.1, e.paintTime or 0)), ontick = function()
+    t:stop()
+    e.waitPaint = nil
+    if E ~= e or not e.latePaint then return end
+    e.latePaint = nil
+    more.inMove = true
+    more.redraw()
+    more.inMove = false
+  end }
+  e.waitPaint = t
+  t:start()
+end
+
+function more.moving(fn)
+  return function(ev)
+    more.inMove = true
+    local ok, err = pcall(fn, ev)
+    more.inMove = false
+    if not ok then error(err, 0) end
+  end
+end
+
 local function repaint()
   if E and E.dlg then
     E.dirty3d = true
-    E.dlg:repaint()
+    more.redraw()
   end
 end
 
@@ -2355,7 +2386,9 @@ local function onPaint(ev)
     gc:fillText(tr("The model's sprite was closed. Switch to a sprite tab."), 10, 10)
     return
   end
+  local t0 = os.clock()
   local ok, err = pcall(onPaintNow, ev)
+  E.paintTime = os.clock() - t0
   if not ok then
     gc.color = Color { r = 120, g = 30, b = 40, a = 255 }
     gc:fillRect(Rectangle(0, gc.height - 18, gc.width, 18))
@@ -2415,7 +2448,7 @@ onPaintNow = function(ev)
   if MOVING[E.drag] or E.fly or E.modal or E.camTween or E.playing then
     if not E.fast then
       E.fast = scale
-      while E.fast < 6 and (E.cost or 0) * (view.w / E.fast) * (view.h / E.fast) > 0.025 do E.fast = E.fast + 1 end
+      while E.fast < 6 and (E.cost or 0) * (view.w / E.fast) * (view.h / E.fast) > (more.linux and 0.015 or 0.025) do E.fast = E.fast + 1 end
     end
     scale = math.max(scale, E.fast)
   else
@@ -2434,6 +2467,7 @@ onPaintNow = function(ev)
     local texels = E.tex.changed
     E.tex.changed = {}
     local moved = pictureChanged(shown, W, H)
+    if moved then E.dirty3d = true end
     -- no list: the texture is new or has another size
     if not moved and E.last and texels and not (E.cutout and next(texels)) then
       E.last.scale = scale
@@ -3301,7 +3335,7 @@ local function onMouseMove(ev)
   if E.drag == "box" then
     E.box[3], E.box[4] = ev.x, ev.y
     E.moved = true
-    E.dlg:repaint()
+    more.redraw()
     return
   end
   if E.fly then
@@ -3353,7 +3387,7 @@ local function onMouseMove(ev)
     sig = table.concat(sig, " ")
     if sig ~= E.hoverSig then
       E.hoverSig = sig
-      E.dlg:repaint()
+      more.redraw()
     end
     return
   end
@@ -3685,7 +3719,7 @@ local function openEditor(plugin)
     E.dlg:close()
   end
   E = {
-    mode = "object", tool = "move", scale = prefs.scale or 1, light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false, colors = prefs.colors ~= false,
+    mode = "object", tool = "move", scale = prefs.scale or (more.linux and 2 or 1), light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false, colors = prefs.colors ~= false,
     cam = render.newCamera(),
   }
   bindSprite(spr)
@@ -3696,8 +3730,8 @@ local function openEditor(plugin)
   }
   E.dlg = dlg
   dlg:canvas { id = "view", width = 600, height = 380, hexpand = true, vexpand = true,
-    onpaint = onPaint, onmousedown = onMouseDown, onmousemove = onMouseMove,
-    onmouseup = onMouseUp, onwheel = onWheel, onkeydown = onKeyDown, onkeyup = more.onKeyUp, ontouchmagnify = more.onMagnify }
+    onpaint = onPaint, onmousedown = onMouseDown, onmousemove = more.moving(onMouseMove),
+    onmouseup = onMouseUp, onwheel = more.moving(onWheel), onkeydown = onKeyDown, onkeyup = more.onKeyUp, ontouchmagnify = more.onMagnify }
 
   E.siteListener = app.events:on("sitechange", function()
     if not E or E.busy then return end
