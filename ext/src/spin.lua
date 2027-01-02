@@ -1,16 +1,17 @@
 local S = {}
-local render, anim
+local render, anim, shown
 
 -- A .gif of the model turning once around, with the animation running if there is one.
 
-function S.init(r, a) render, anim = r, a end
+function S.init(r, a, s) render, anim, shown = r, a, s end
 
 -- opt = { size, frames, fps, pitch, back = "none" | Color, light, cutout, clip }
 function S.make(model, tex, path, opt)
   local mn, mx = { math.huge, math.huge, math.huge }, { -math.huge, -math.huge, -math.huge }
   local count = opt.frames
+  local still = shown and shown(model) or model
   local function posed(i)
-    if not opt.clip then return model end
+    if not opt.clip then return still end
     local c = opt.clip
     return (anim.posed(model, c, 1 + (i / opt.fps * c.fps) % c.len))
   end

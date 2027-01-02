@@ -195,16 +195,16 @@ public class Aseprite3DAnim : MonoBehaviour
         float s0 = 1f, s2 = Dot(k1.r, k2.r) < 0f ? -1f : 1f, s3 = 1f;
         if (k0 != null && Dot(k0.r, k1.r) < 0f) s0 = -1f;
         if (k3 != null) s3 = Dot(k2.r, k3.r) < 0f ? -s2 : s2;
-        bool linear = k1.e == "linear";
+        bool linear = k1.e == "linear", spline = k1.e == "spline";
         return ToPose(
-            Channel(k0?.p, k1.p, k2.p, k3?.p, t0, t1, t2, t3, 1f, 1f, 1f, f, linear),
-            Channel(k0?.r, k1.r, k2.r, k3?.r, t0, t1, t2, t3, s0, s2, s3, f, linear),
-            Channel(k0?.s, k1.s, k2.s, k3?.s, t0, t1, t2, t3, 1f, 1f, 1f, f, linear));
+            Channel(k0?.p, k1.p, k2.p, k3?.p, t0, t1, t2, t3, 1f, 1f, 1f, f, linear, spline),
+            Channel(k0?.r, k1.r, k2.r, k3?.r, t0, t1, t2, t3, s0, s2, s3, f, linear, spline),
+            Channel(k0?.s, k1.s, k2.s, k3?.s, t0, t1, t2, t3, 1f, 1f, 1f, f, linear, spline));
     }
 
     static float Dot(float[] a, float[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 
-    static float[] Channel(float[] v0, float[] v1, float[] v2, float[] v3, float t0, float t1, float t2, float t3, float s0, float s2, float s3, float f, bool linear)
+    static float[] Channel(float[] v0, float[] v1, float[] v2, float[] v3, float t0, float t1, float t2, float t3, float s0, float s2, float s3, float f, bool linear, bool spline)
     {
         var o = new float[v1.Length];
         float h = t2 - t1, t = (f - t1) / h, q = t * t, c = q * t;
@@ -212,15 +212,16 @@ public class Aseprite3DAnim : MonoBehaviour
         {
             float a = v1[i], b = v2[i] * s2;
             if (linear) { o[i] = a + (b - a) * t; continue; }
-            float m1 = v0 != null ? Slope(v0[i] * s0, a, b, t0, t1, t2) * h : 0f;
-            float m2 = v3 != null ? Slope(a, b, v3[i] * s3, t1, t2, t3) * h : 0f;
+            float m1 = v0 != null ? Slope(v0[i] * s0, a, b, t0, t1, t2, spline) * h : spline ? b - a : 0f;
+            float m2 = v3 != null ? Slope(a, b, v3[i] * s3, t1, t2, t3, spline) * h : spline ? b - a : 0f;
             o[i] = (2f * c - 3f * q + 1f) * a + (c - 2f * q + t) * m1 + (3f * q - 2f * c) * b + (c - q) * m2;
         }
         return o;
     }
 
-    static float Slope(float v0, float v1, float v2, float t0, float t1, float t2)
+    static float Slope(float v0, float v1, float v2, float t0, float t1, float t2, bool spline)
     {
+        if (spline) return (v2 - v0) / (t2 - t0);
         float a = (v1 - v0) / (t1 - t0), b = (v2 - v1) / (t2 - t1);
         if (a * b <= 0f) return 0f;
         float top = 3f * Mathf.Min(Mathf.Abs(a), Mathf.Abs(b));

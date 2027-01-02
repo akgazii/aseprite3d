@@ -734,7 +734,12 @@ function O.flipX(o, cx)
 end
 
 -- keep the +X half and mirror it to -X
-function O.symmetrize(o)
+-- keeps the +X half and closes nothing, false when there is nothing on that side
+function O.half(o)
+  return O.symmetrize(o, true)
+end
+
+function O.symmetrize(o, half)
   local verts, faces, map, cuts = {}, {}, {}, {}
   local function keep(i)
     if not map[i] then
@@ -777,6 +782,11 @@ function O.symmetrize(o)
     if right and #nv >= 3 then faces[#faces + 1] = { v = nv, uv = f.uv and nuv or nil } end
   end
   if #faces == 0 then return false end
+  if half then
+    o.verts, o.faces = verts, faces
+    O.compact(o)
+    return true
+  end
   local twin = {}
   for i = 1, #verts do
     local p = verts[i]

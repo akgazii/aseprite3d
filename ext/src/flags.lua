@@ -4,6 +4,7 @@ local COLORS = {
   w = Color { r = 252, g = 251, b = 243 },
   r = Color { r = 157, g = 67, b = 67 },
   b = Color { r = 13, g = 47, b = 135 },
+  g = Color { r = 48, g = 124, b = 74 },
   y = Color { r = 232, g = 188, b = 72 },
   k = Color { r = 24, g = 22, b = 28 },
 }
@@ -116,6 +117,74 @@ F.zh = build {
   "rrrrrrrrrrrrrr",
   "rrrrrrrrrrrrrr",
   "rrrrrrrrrrrrrr",
+}
+
+F.it = build {
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+  "gggggwwwwrrrrr",
+}
+
+F.ru = build {
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "bbbbbbbbbbbbbb",
+  "bbbbbbbbbbbbbb",
+  "bbbbbbbbbbbbbb",
+  "bbbbbbbbbbbbbb",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrr",
+}
+
+F.ja = build {
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwrrrrwwwww",
+  "wwwwrrrrrrwwww",
+  "wwwrrrrrrrrwww",
+  "wwwrrrrrrrrwww",
+  "wwwrrrrrrrrwww",
+  "wwwrrrrrrrrwww",
+  "wwwwrrrrrrwwww",
+  "wwwwwrrrrwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+  "wwwwwwwwwwwwww",
+}
+
+F.ko = build {
+  "wwwwwwwwwwwwww",
+  "wwkwwwwwwwwkww",
+  "wkwkwwwwwwkwkw",
+  "kwkwwwwwwwwkwk",
+  "wkwwwrrrrwwwkw",
+  "wwwwrrrrrrwwww",
+  "wwwwrrrbbrwwww",
+  "wwwwbrrbbbwwww",
+  "wwwwbbbbbbwwww",
+  "wkwwwbbbbwwwkw",
+  "kwkwwwwwwwwkwk",
+  "wkwkwwwwwwkwkw",
+  "wwkwwwwwwwwkww",
+  "wwwwwwwwwwwwww",
 }
 
 return F

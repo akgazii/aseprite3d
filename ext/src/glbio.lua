@@ -286,7 +286,7 @@ function G.export(model, path, texImg, cutout)
       end
     end
     if #channels > 0 then
-      anims[#anims + 1] = string.format('{"name":%s,"samplers":[%s],"channels":[%s]}', str(c.name), table.concat(samplers, ","), table.concat(channels, ","))
+      anims[#anims + 1] = string.format('{"name":%s,"samplers":[%s],"channels":[%s],"extras":{"fps":%d,"len":%d,"loop":%s}}', str(c.name), table.concat(samplers, ","), table.concat(channels, ","), c.fps, c.len, tostring(c.loop == true))
     end
   end
 

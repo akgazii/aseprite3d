@@ -1,6 +1,6 @@
 local NS = "aseprite3d"
 local OLD_NS = "pikselpoli3d" -- models saved before the rename
-local lang, flags, zhfont, tr
+local lang, flags, tr
 local mesh, unwrap, render, objio, glbio, edit, pick, gizmo, viewcube, ops, icons, anim, timeline, colors
 local E = nil
 local prefs = {}
@@ -28,6 +28,8 @@ local ACTIONS = {
   { "nextfile", "Next File", "PageDown" }, { "prevfile", "Previous File", "PageUp" },
   { "parent", "Set Parent", "Ctrl+P" }, { "unparent", "Clear Parent", "Alt+P" },
   { "fly", "Fly Around", "Shift+F" }, { "uvedit", "UV Editor", "Shift+U" }, { "ik", "IK", "Shift+I" },
+  { "group", "Group", "Ctrl+G" }, { "ungroup", "Ungroup", "Ctrl+Shift+G" }, { "lock", "Lock", "Shift+L" },
+  { "objlist", "Object List", "Shift+O" }, { "mirrormod", "Mirror Modifier", "Ctrl+M" },
 }
 local RUN = {}
 
@@ -63,7 +65,7 @@ local function loadModules(plugin)
   local base = app.fs.joinPath(plugin.path, "src")
   lang = dofile(app.fs.joinPath(base, "lang.lua"))
   flags = dofile(app.fs.joinPath(base, "flags.lua"))
-  zhfont = dofile(app.fs.joinPath(base, "zhfont.lua"))
+  more.font = dofile(app.fs.joinPath(base, "font.lua"))
   tr = lang.tr
   mesh = dofile(app.fs.joinPath(base, "mesh.lua"))
   unwrap = dofile(app.fs.joinPath(base, "unwrap.lua"))
@@ -82,17 +84,22 @@ local function loadModules(plugin)
   ops = dofile(app.fs.joinPath(base, "ops.lua"))
   icons = dofile(app.fs.joinPath(base, "icons.lua"))
   anim = dofile(app.fs.joinPath(base, "anim.lua"))
+  anim.init(mesh.full)
   glbio.init(tr, anim)
   timeline = dofile(app.fs.joinPath(base, "timeline.lua"))
   colors = dofile(app.fs.joinPath(base, "colors.lua"))
   more.refs = dofile(app.fs.joinPath(base, "refs.lua"))
   more.refs.init(render)
   more.spin = dofile(app.fs.joinPath(base, "spin.lua"))
-  more.spin.init(render, anim)
+  more.spin.init(render, anim, mesh.shown)
   more.ik = dofile(app.fs.joinPath(base, "ik.lua"))
   more.ik.init(anim)
   more.uvops = dofile(app.fs.joinPath(base, "uvops.lua"))
   more.uvedit = dofile(app.fs.joinPath(base, "uvedit.lua"))
+  more.glbin = dofile(app.fs.joinPath(base, "glbin.lua"))
+  more.glbin.init(tr, anim)
+  more.objlist = dofile(app.fs.joinPath(base, "objlist.lua"))
+  more.base = base
 end
 
 local function activeSprite() return app.sprite or app.activeSprite end
@@ -124,7 +131,7 @@ local function loadModel(spr)
   E.savedStr = s
   E.modal = nil
   anim.ensure(m)
-  E.tmp, E.posed, E.grab = {}, nil, nil
+  E.tmp, E.posed, E.shown, E.grab = {}, nil, nil, nil
   if E.sel and not m.objects[E.sel] then E.sel = nil end
 end
 
@@ -159,6 +166,7 @@ local function refreshTexture(fr)
   E.texImg = img
   E.tex = render.decodeImage(img, E.tex)
   E.texDirty = false
+  E.model.texW, E.model.texH = spr.width, spr.height
 end
 
 local function setStatus(msg)
@@ -243,13 +251,27 @@ local function spriteAlive(spr)
   return ok and w ~= nil
 end
 
+-- a face made by a mirror stands for the one it is a copy of
+function more.realFace(fid)
+  local o = E.shown and E.shown.objects[fid // render.FACE_MUL]
+  local from = o and o.source and o.source[fid % render.FACE_MUL]
+  return from and fid // render.FACE_MUL * render.FACE_MUL + from or fid
+end
+
+-- the same, 0 (nothing there) for locked objects
+function more.pickable(fid)
+  local o = fid and E.model.objects[fid // render.FACE_MUL]
+  if o and o.locked then return 0 end
+  return fid
+end
+
 local function hitAt(x, y)
   local res = E.last
   if not res then return nil end
   local px, py = math.floor(x / res.scale), math.floor(y / res.scale)
   if px < 0 or py < 0 or px >= res.W or py >= res.H then return nil end
   local fid, texel = render.at(res, px, py)
-  return fid, texel, px, py
+  return more.realFace(fid), texel, px, py
 end
 
 local function selectedObj()
@@ -389,15 +411,15 @@ local function mirrorTexel(x, y)
   local res = E.last
   local px, py = math.floor(x / res.scale) + 0.5, math.floor(y / res.scale) + 0.5
   local ox, oy, oz, dx, dy, dz = render.ray(res.S, px, py)
-  local hit = pick.raycast(E.posed or E.model, ox, oy, oz, dx, dy, dz)
+  local hit = pick.raycast(E.shown or E.model, ox, oy, oz, dx, dy, dz)
   if not hit then return nil end
   if math.abs(hit.x) < 1e-4 then return nil end
-  local m = pick.locate(E.posed or E.model, -hit.x, hit.y, hit.z, 2e-3)
+  local m = pick.locate(E.shown or E.model, -hit.x, hit.y, hit.z, 2e-3)
   if not m or not m.u then return nil end
   local tw, th = E.model.texW, E.model.texH
   local tx = math.max(0, math.min(tw - 1, math.floor(m.u)))
   local ty = math.max(0, math.min(th - 1, math.floor(m.v)))
-  return tx, ty, m.oi * render.FACE_MUL + m.fi
+  return tx, ty, more.realFace(m.oi * render.FACE_MUL + m.fi)
 end
 
 local function eachLayer(list, fn)
@@ -458,6 +480,12 @@ local function paintAt(x, y, first)
   end
   local fid, t = hitAt(x, y)
   if not t or t < 0 then
+    E.lastPaint = {}
+    return
+  end
+  local on = E.model.objects[fid // render.FACE_MUL]
+  if on and on.locked and not (activeTool() and activeTool().id == "eyedropper") then
+    setStatus(tr("%s is locked", on.name))
     E.lastPaint = {}
     return
   end
@@ -575,6 +603,20 @@ local function fitSides(o, sides)
   return false
 end
 
+-- next to a mirror an extrusion would leave a wall in the middle that nobody can see. Sides are the last faces
+function more.dropWalls(o, sides)
+  if not o.mirror then return sides end
+  local first, left = sides[1], 0
+  for i = #sides, 1, -1 do
+    local wall = true
+    for _, v in ipairs(o.faces[sides[i]].v) do if math.abs(o.verts[v][1]) > 1e-4 then wall = false end end
+    if wall then table.remove(o.faces, sides[i]) else left = left + 1 end
+  end
+  local out = {}
+  for i = 1, left do out[i] = first + i - 1 end
+  return out
+end
+
 local function doExtrude()
   local o = selectedObj()
   if E.mode ~= "edit" or not o or fselCount() == 0 then
@@ -606,6 +648,7 @@ local function doExtrude()
       E.fsel, E.vsel, E.esel = keepF, keepV, keepE
     end,
     done = function()
+      sides = more.dropWalls(o, sides)
       if not fitSides(o, sides) then E.msg = tr("Extruded, but no texture space for the sides so edge pixels were stretched") end
     end,
   })
@@ -724,7 +767,7 @@ local function doSeparate()
     if not part then return false, tr("Can't separate the whole object") end
     part.name = o.name:gsub(" %d+$", "") .. " " .. E.model.nextId
     part.doubleSided = o.doubleSided
-    part.parent = o.parent
+    part.parent, part.mirror, part.group = o.parent, o.mirror, o.group
     E.model.nextId = E.model.nextId + 1
     table.insert(E.model.objects, part)
     clearSel()
@@ -734,11 +777,45 @@ local function doSeparate()
   end)
 end
 
+-- writes the other half into the object
+function more.realMirror(o)
+  local f = mesh.full(o, true)
+  if not o.pivot and #(E.model.anims or {}) > 0 then o.pivot = anim.origin(o) end
+  o.verts, o.faces, o.mirror = f.verts, f.faces, nil
+end
+
+function more.mirrorModifier()
+  local list = selObjs()
+  if #list == 0 then setStatus(tr("Click an object first")) return end
+  local on = not list[1].mirror
+  for _, o in ipairs(list) do
+    if on and not o.mirror then
+      local mn, mx = mesh.bounds(o)
+      if mn[1] < -1e-4 and mx[1] > 1e-4 then ops.half(o) end
+    end
+    o.mirror = on or nil
+  end
+  clearSel()
+  saveModel(tr("3D: mirror"))
+  setStatus(on and tr("Model one half, the other side of the blue line makes itself") or tr("Mirror off"))
+end
+
+function more.applyMirror()
+  local n = 0
+  for _, o in ipairs(selObjs()) do if o.mirror then more.realMirror(o) n = n + 1 end end
+  if n == 0 then setStatus(tr("This object has no mirror")) return end
+  clearSel()
+  saveModel(tr("3D: mirror"))
+  setStatus(tr("Both halves are real now"))
+end
+
 local function doSymmetrize()
   local list = selObjs()
   if #list == 0 then setStatus(tr("Click an object first")) repaint() return end
   local done = false
-  for _, o in ipairs(list) do done = ops.symmetrize(o) or done end
+  for _, o in ipairs(list) do
+    if o.mirror then more.realMirror(o) done = true else done = ops.symmetrize(o) or done end
+  end
   clearSel()
   if done then
     saveModel(tr("3D: symmetrize"))
@@ -808,7 +885,7 @@ local function selectAll()
   E.msg = nil
   if E.mode ~= "edit" then
     local list = {}
-    for _, o in ipairs(E.model.objects) do if not o.hidden then list[#list + 1] = o end end
+    for _, o in ipairs(E.model.objects) do if not o.hidden and not o.locked then list[#list + 1] = o end end
     if #selObjs() == #list then return selectNone() end
     selectObjs(list, selectedObj())
     return
@@ -827,7 +904,7 @@ local function selectInvert()
   if E.mode ~= "edit" then
     local now, list = {}, {}
     for _, o in ipairs(selObjs()) do now[o] = true end
-    for _, o in ipairs(E.model.objects) do if not o.hidden and not now[o] then list[#list + 1] = o end end
+    for _, o in ipairs(E.model.objects) do if not o.hidden and not o.locked and not now[o] then list[#list + 1] = o end end
     return selectObjs(list)
   end
   local o = selectedObj()
@@ -931,7 +1008,7 @@ local function doPaste()
   local spr = E.sprite
   local same = CLIP.sprite == spr
   local c = mesh.duplicate(E.model, CLIP.obj)
-  if not same then c.parent = nil end
+  if not same then c.parent, c.group = nil, nil end
   E.sel = #E.model.objects
   clearSel()
   if same then
@@ -993,6 +1070,78 @@ local function doPaste()
   repaint()
 end
 
+-- ---- groups ----
+
+function more.members(name)
+  local l = {}
+  for _, o in ipairs(E.model.objects) do if o.group == name then l[#l + 1] = o end end
+  return l
+end
+
+function more.freeGroup(base)
+  local name, i = base, 2
+  while #more.members(name) > 0 do name, i = base .. " " .. i, i + 1 end
+  return name
+end
+
+-- with one group in the selection the others join it, otherwise it makes a new one
+function more.group()
+  local list, found, many = selObjs(), nil, false
+  if #list == 0 then setStatus(tr("Click an object first")) return repaint() end
+  local loose = false
+  for _, o in ipairs(list) do
+    if not o.group then loose = true elseif found and found ~= o.group then many = true else found = o.group end
+  end
+  local name = loose and found and not many and found
+  if not name then
+    local i = 1
+    while #more.members(tr("Group") .. " " .. i) > 0 do i = i + 1 end
+    name = tr("Group") .. " " .. i
+  end
+  for _, o in ipairs(list) do o.group = name end
+  E.list = true
+  prefs.list = true
+  saveModel(tr("3D: group"))
+  setStatus(tr("%d objects in %s", #more.members(name), name))
+  repaint()
+end
+
+function more.ungroup()
+  local list = selObjs()
+  for _, o in ipairs(list) do o.group = nil end
+  if #list > 0 then saveModel(tr("3D: group")) end
+  repaint()
+end
+
+-- hides or locks, or takes it back
+function more.flag(list, what, yes)
+  if #list == 0 then return end
+  local out = {}
+  for _, o in ipairs(list) do
+    o[what] = yes or nil
+    if yes then out[o] = true end
+  end
+  local keep = {}
+  for _, o in ipairs(selObjs()) do if not out[o] then keep[#keep + 1] = o end end
+  if E.mode == "edit" and #keep == 0 then E.mode = "object" end
+  if #keep ~= #selObjs() then
+    clearSel()
+    selectObjs(keep)
+  end
+  saveModel(what == "hidden" and (yes and tr("3D: hide") or tr("3D: show")) or tr("3D: lock"))
+  repaint()
+end
+
+function more.askName(title, old)
+  local d = Dialog { title = title }
+  d:entry { id = "name", text = old, focus = true }
+  d:button { id = "ok", text = tr("OK"), focus = true }
+  d:button { id = "cancel", text = tr("Cancel") }
+  d:show()
+  local n = d.data.ok and d.data.name and d.data.name:gsub("^%s+", ""):gsub("%s+$", "")
+  return n and n ~= "" and n ~= old and n or nil
+end
+
 local function doRename()
   local o = selectedObj()
   if not o then setStatus(tr("Click an object first")) repaint() return end
@@ -1016,6 +1165,7 @@ local function doMerge()
   local group = selObjs()
   if #group > 1 then
     local names = {}
+    for _, ob in ipairs(group) do if ob.mirror ~= o.mirror then for _, x in ipairs(group) do if x.mirror then more.realMirror(x) end end break end end
     for _, ob in ipairs(group) do
       if ob ~= o then
         names[#names + 1] = ob.name
@@ -1052,6 +1202,7 @@ local function doMerge()
   local ti = idx[d.data.target]
   local t = ti and E.model.objects[ti]
   if not t then return end
+  if t.mirror ~= o.mirror then for _, x in ipairs({ o, t }) do if x.mirror then more.realMirror(x) end end end
   local base = #t.verts
   for _, p in ipairs(o.verts) do t.verts[#t.verts + 1] = { p[1], p[2], p[3] } end
   for _, f in ipairs(o.faces) do
@@ -1165,7 +1316,7 @@ local function exportObj()
   d:show()
   if not d.data.ok or not d.data.path or d.data.path == "" then return end
   refreshTexture(anim.hasPaint(E.model) and 1 or nil)
-  local ok, res = objio.export(E.model, d.data.path, E.texImg)
+  local ok, res = objio.export(mesh.applied(E.model, anim.origin), d.data.path, E.texImg)
   if ok then setStatus(tr("Exported: %s", res)) else app.alert(res) end
   repaint()
 end
@@ -1185,7 +1336,7 @@ local function exportGlb()
   d:show()
   if not d.data.ok or not d.data.path or d.data.path == "" then return end
   refreshTexture(anim.hasPaint(E.model) and 1 or nil)
-  local ok, res = glbio.export(E.model, d.data.path, E.texImg, E.cutout)
+  local ok, res = glbio.export(mesh.applied(E.model, anim.origin), d.data.path, E.texImg, E.cutout)
   if ok then setStatus(tr("Exported: %s", res)) else app.alert(res) end
   repaint()
 end
@@ -1330,7 +1481,7 @@ end
 
 local function frameCamera()
   local cam = E.cam
-  local objs = E.model.objects
+  local objs = mesh.shown(E.model).objects
   if #objs == 0 then
     local o = cam.ortho
     E.cam = render.newCamera()
@@ -1353,6 +1504,224 @@ end
 
 local importObjFile
 
+-- new objects 1.5 units big, standing in the middle of the floor. Returns how much they were scaled
+function more.fitObjs(objs)
+  local mn, mx = { math.huge, math.huge, math.huge }, { -math.huge, -math.huge, -math.huge }
+  for _, o in ipairs(objs) do
+    local a, b = mesh.bounds(o)
+    for k = 1, 3 do mn[k], mx[k] = math.min(mn[k], a[k]), math.max(mx[k], b[k]) end
+  end
+  local f = 1.5 / math.max(mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3], 1e-6)
+  local cx, cz = (mn[1] + mx[1]) / 2, (mn[3] + mx[3]) / 2
+  local function put(p) p[1], p[2], p[3] = (p[1] - cx) * f, (p[2] - mn[2]) * f, (p[3] - cz) * f end
+  for _, o in ipairs(objs) do
+    for _, p in ipairs(o.verts) do put(p) end
+    if o.pivot then put(o.pivot) end
+  end
+  return f
+end
+
+function more.importGlb()
+  local d = Dialog { title = tr("Import GLB") }
+  d:file { id = "path", label = tr("File:"), open = true, filetypes = { "glb" } }
+  d:check { id = "tex", text = tr("Bring the textures and colors too"), selected = true }
+  d:combobox { id = "limit", label = tr("Biggest texture:"), option = "256", options = { "64", "128", "256", "512", "1024" } }
+  d:check { id = "fit", text = tr("Fit to ~1.5 units and place on the floor"), selected = true }
+  d:button { id = "ok", text = tr("Import"), focus = true }
+  d:button { id = "cancel", text = tr("Cancel") }
+  d:show()
+  local v = d.data
+  if not v.ok or not v.path or v.path == "" then return end
+  more.importGlbFile(v.path, { tex = v.tex, limit = tonumber(v.limit), fit = v.fit })
+end
+
+function more.growSprite(w, h)
+  local spr = E.sprite
+  if w > spr.width or h > spr.height then spr:crop(0, 0, math.max(w, spr.width), math.max(h, spr.height)) end
+  E.model.texW, E.model.texH = spr.width, spr.height
+end
+
+-- fn(image, put) changes the whole picture of the layer that is painted on. put(x, y, color pixel) works in every color mode
+function more.onLayer(fn)
+  local spr = E.sprite
+  local mine = activeSprite() == spr
+  local layer = mine and app.activeLayer
+  if not layer or layer.isGroup or not layer.isImage then layer = spr.layers[1] end
+  local frame = mine and activeFrame() or spr.frames[1]
+  local cel = layer:cel(frame) or spr:newCel(layer, frame)
+  local img = Image(spr.width, spr.height, spr.colorMode)
+  img:drawImage(cel.image, cel.position)
+  fn(img, function(x, y, px)
+    if x < 0 or y < 0 or x >= img.width or y >= img.height then return end
+    if spr.colorMode == ColorMode.RGB then img:drawPixel(x, y, px) else
+      local pc = app.pixelColor
+      img:drawPixel(x, y, Color { r = pc.rgbaR(px), g = pc.rgbaG(px), b = pc.rgbaB(px), a = pc.rgbaA(px) })
+    end
+  end)
+  cel.image, cel.position = img, Point(0, 0)
+end
+
+-- plain colored faces: their place on the texture, then the corners exactly
+function more.fillColors(faces, colors)
+  more.onLayer(function(img, put)
+    for pass = 1, 2 do
+      for _, f in ipairs(faces) do
+        local l = colors[f]
+        local px = app.pixelColor.rgba(l.r, l.g, l.b, 255)
+        local x0, y0, x1, y1 = more.uvops.bounds({ f })
+        for y = math.floor(y0), math.max(math.floor(y0), math.ceil(y1) - 1) do
+          for x = math.floor(x0), math.max(math.floor(x0), math.ceil(x1) - 1) do
+            if pass == 1 or more.uvops.inside(f.uv, x + 0.5, y + 0.5) then put(x, y, px) end
+          end
+        end
+      end
+    end
+  end)
+end
+
+function more.importGlbFile(path, opt)
+  local fine, res, msg = pcall(more.glbin.import, path)
+  if not fine or not res then
+    app.alert { title = "Aseprite3D", text = fine and msg or tr("Could not read %s", app.fs.fileName(path)) }
+    return
+  end
+  refreshTexture()
+  local spr, m = E.sprite, E.model
+  local objs, scale = res.objs, opt.fit and more.fitObjs(res.objs) or 1
+  local plain, nf, note = 0, 0, ""
+  for _, o in ipairs(objs) do
+    nf = nf + #o.faces
+    for _, f in ipairs(o.faces) do if not f.uv then plain = plain + 1 end end
+  end
+  E.busy = true
+  local ok, err = pcall(app.transaction, tr("3D: import GLB"), function()
+    local pic = opt.tex and more.glbin.atlas(res.looks, opt.limit or 256, plain > 400)
+    local ox = 0
+    if pic then
+      if #m.objects > 0 or not E.texImg:isEmpty() then ox = spr.width end
+      more.growSprite(ox + pic.width, pic.height)
+      more.onLayer(function(img, put)
+        if spr.colorMode == ColorMode.RGB then img:drawImage(pic, Point(ox, 0)) else
+          for it in pic:pixels() do put(ox + it.x, it.y, it()) end
+        end
+      end)
+    end
+    local function pixel(v)
+      local n = math.floor(v + 0.5)
+      return math.abs(v - n) < 0.02 and n or v
+    end
+    local BOX = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } }
+    local need, sets, fill, colorOf = {}, {}, {}, {}
+    for _, o in ipairs(objs) do
+      for fi, f in ipairs(o.faces) do
+        local l = f.look
+        f.look = nil
+        if f.uv and l.image and (l.w or not opt.tex) then
+          for k, q in ipairs(f.uv) do
+            if l.w then f.uv[k] = { pixel(ox + l.x + q[1] * l.w), pixel(l.y + q[2] * l.h) } else f.uv[k] = { pixel(q[1] * m.texW), pixel(q[2] * m.texH) } end
+          end
+        elseif l.w and not l.image then
+          f.uv = {}
+          for k = 1, #f.v do local b = BOX[(k - 1) % 4 + 1] f.uv[k] = { ox + l.x + b[1] * l.w, l.y + b[2] * l.h } end
+        else
+          f.uv = nil
+          if not sets[o] then sets[o] = {} need[#need + 1] = o end
+          sets[o][fi] = true
+          fill[#fill + 1], colorOf[f] = f, l
+        end
+      end
+    end
+    local used = {}
+    for _, o in ipairs(m.objects) do used[o.name] = true end
+    local first = #m.objects
+    for _, o in ipairs(objs) do
+      local name = o.name:gsub("%s+", "_")
+      if name == "" then name = tr("Object") end
+      if used[name] then
+        name = name .. " " .. m.nextId
+        m.nextId = m.nextId + 1
+      end
+      used[name], o.name = true, name
+      table.insert(m.objects, o)
+    end
+    if #objs > 1 then
+      local g = more.freeGroup(app.fs.fileTitle(path))
+      for _, o in ipairs(objs) do o.group = g end
+    end
+    anim.ensure(m)
+    for _, o in ipairs(objs) do
+      o.parent = o.up and objs[o.up].id or nil
+      o.up = nil
+    end
+    if #need > 0 then
+      local done, d = false, 0
+      while true do
+        done, d = unwrap.unwrap(m, need, m.density, 1, sets)
+        if done and d * 2 >= m.density or m.texW >= 1024 and m.texH >= 1024 then break end
+        if m.texW <= m.texH then more.growSprite(m.texW * 2, m.texH) else more.growSprite(m.texW, m.texH * 2) end
+      end
+      if done then
+        if opt.tex then more.fillColors(fill, colorOf) end
+      else
+        note = tr(", no room for UVs, make the sprite bigger")
+        for _, f in ipairs(fill) do f.uv = {} for k = 1, #f.v do f.uv[k] = { 0, 0 } end end
+      end
+    end
+    if #res.clips > 0 then
+      for i = #(m.anims or {}), 1, -1 do if not next(m.anims[i].tracks) then table.remove(m.anims, i) end end
+      E.clip, E.frame = #(m.anims or {}) + 1, 1
+      for _, c in ipairs(res.clips) do
+        local clip = anim.newClip(m, c.name)
+        clip.len, clip.fps, clip.loop = c.len, c.fps, c.loop
+        for i, keys in pairs(c.tracks) do
+          for _, k in ipairs(keys) do
+            for a = 1, 3 do k.p[a] = k.p[a] * scale end
+            anim.setKey(clip, objs[i].id, k.f, k, k.e)
+          end
+        end
+      end
+    end
+    E.mode = "object"
+    clearSel()
+    local new = {}
+    for i = first + 1, #m.objects do new[#new + 1] = m.objects[i] end
+    selectObjs(new)
+    saveModel(tr("3D: import GLB"))
+  end)
+  E.busy = nil
+  E.texDirty = true
+  if not ok then
+    loadModel(spr)
+    app.alert { title = "Aseprite3D", text = tostring(err) }
+    return
+  end
+  if #res.clips > 0 and not E.anim then timeline.toggle() end
+  frameCamera()
+  if res.bones then note = note .. tr(", bones are not supported, it stands still") end
+  setStatus(tr("Imported: %d objects, %d faces%s", #objs, nf, note))
+  repaint()
+end
+
+-- a sprite of its own with the model that comes with the extension
+function more.openGubor()
+  local g = dofile(app.fs.joinPath(more.base, "gubor.lua"))
+  E.busy = true
+  local spr = Sprite(g.w, g.h)
+  app.transaction(tr("Example Model: %s", "Gubor"), function()
+    local pal = Palette(#g.colors)
+    for i, c in ipairs(g.colors) do pal:setColor(i - 1, Color { r = c >> 16, g = c >> 8 & 255, b = c & 255, a = 255 }) end
+    spr:setPalette(pal)
+    local img = Image(g.w, g.h, ColorMode.RGB)
+    img.bytes = g.pixels()
+    spr:newCel(spr.layers[1], 1, img, Point(0, 0))
+    spr.properties(NS).model = mesh.pack(g.model)
+  end)
+  E.busy = nil
+  more.bindSprite(spr)
+  setStatus(tr("Press %s to play, the animations are in the timeline", keyFor("play")))
+  repaint()
+end
+
 local function importObj()
   local d = Dialog { title = tr("Import OBJ") }
   d:file { id = "path", label = tr("File:"), open = true, filetypes = { "obj" } }
@@ -1373,20 +1742,7 @@ importObjFile = function(path, useuv, fit)
     return
   end
   if d.data.fit then
-    local mn = { math.huge, math.huge, math.huge }
-    local mx = { -math.huge, -math.huge, -math.huge }
-    for _, o in ipairs(objs) do
-      local a, b = mesh.bounds(o)
-      for k = 1, 3 do mn[k] = math.min(mn[k], a[k]) mx[k] = math.max(mx[k], b[k]) end
-    end
-    local size = math.max(mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3], 1e-6)
-    local f = 1.5 / size
-    local cx, cz = (mn[1] + mx[1]) / 2, (mn[3] + mx[3]) / 2
-    for _, o in ipairs(objs) do
-      for _, p in ipairs(o.verts) do
-        p[1], p[2], p[3] = (p[1] - cx) * f, (p[2] - mn[2]) * f, (p[3] - cz) * f
-      end
-    end
+    more.fitObjs(objs)
   end
   local needUnwrap = {}
   for _, o in ipairs(objs) do
@@ -1566,6 +1922,7 @@ local function menuAdd()
     { sep = true },
     { text = tr("Reference Image..."), action = function() if #(E.model.refs or {}) > 0 then openMenuAtMouse(more.menuRefs()) else more.addRef() end end },
     { text = tr("Import Wavefront (.obj)..."), action = function() importObj() end },
+    { text = tr("Import glTF (.glb)..."), action = function() more.importGlb() end },
   }
 end
 
@@ -1603,6 +1960,14 @@ local function menuObject()
       end)
     end },
     { text = tr("Symmetrize X"), action = doSymmetrize },
+    { text = tr("Mirror Modifier"), key = keyFor("mirrormod"), check = selectedObj() and selectedObj().mirror, action = more.mirrorModifier },
+    { text = tr("Apply Mirror"), action = more.applyMirror },
+    { sep = true },
+    { text = tr("Group"), key = keyFor("group"), action = RUN.group },
+    { text = tr("Ungroup"), key = keyFor("ungroup"), action = RUN.ungroup },
+    { text = tr("Lock"), key = keyFor("lock"), action = RUN.lock },
+    { text = tr("Unlock All"), action = function() more.flag(E.model.objects, "locked", false) end },
+    { text = tr("Object List"), key = keyFor("objlist"), check = E.list, action = RUN.objlist },
     { sep = true },
     { text = tr("Cursor to Selected"), action = cursorToSelected },
     { text = tr("Selected to Cursor"), action = selectedToCursor },
@@ -1629,6 +1994,7 @@ local function menuMesh()
     { sep = true },
     { text = tr("Flip Normals"), action = doFlip },
     { text = tr("Symmetrize X"), action = doSymmetrize },
+    { text = tr("Mirror Modifier"), key = keyFor("mirrormod"), check = selectedObj() and selectedObj().mirror, action = more.mirrorModifier },
     { text = tr("Separate"), key = keyFor("separate"), action = doSeparate },
     { text = tr("Cursor to Selected"), action = cursorToSelected },
     { sep = true },
@@ -1678,10 +2044,14 @@ end
 local function menuFile()
   return {
     { text = tr("Import Wavefront (.obj)..."), action = function() importObj() end },
+    { text = tr("Import glTF (.glb)..."), action = function() more.importGlb() end },
+    { sep = true },
     { text = tr("Export Wavefront (.obj)..."), action = exportObj },
     { text = tr("Export glTF (.glb)..."), action = exportGlb },
     { text = tr("Export Animation (.json)..."), action = exportAnim },
     { text = tr("Export Turning GIF..."), action = more.exportSpin },
+    { sep = true },
+    { text = tr("Example Model: %s", "Gubor"), action = function() more.openGubor() end },
     { sep = true },
     { text = tr("Keyboard Shortcuts..."), action = function() E.panel = {} end },
   }
@@ -1712,6 +2082,7 @@ local function menuView()
       E.colors = not E.colors
       prefs.colors = E.colors
     end },
+    { text = tr("Object List"), check = E.list, key = keyFor("objlist"), action = RUN.objlist },
     { text = tr("Touchpad"), check = prefs.touchpad, action = function()
       prefs.touchpad = not prefs.touchpad
       E.msg = prefs.touchpad and tr("Two fingers turn, Shift moves, Ctrl or pinch zooms") or nil
@@ -1835,6 +2206,32 @@ end
 local function openMenu(it, tbh)
   local items = it.menu()
   E.menu = { owner = it.id, items = items, x = it.x, y = tbh - 2 }
+end
+
+-- right click in the object list
+function more.groupMenu(row, x, y)
+  local hidden, locked = true, true
+  for _, o in ipairs(row.list) do hidden, locked = hidden and o.hidden, locked and o.locked end
+  E.menu = { owner = "list", x = x, y = y, items = {
+    { text = tr("Rename..."), action = function()
+      if not row.group then
+        selectObjs(row.list)
+        return RUN.rename()
+      end
+      local n = more.askName(tr("Rename Group"), row.group)
+      if not n then return end
+      for _, o in ipairs(row.list) do o.group = n end
+      saveModel(tr("3D: rename"))
+    end },
+    { text = tr("Group"), key = keyFor("group"), action = more.group },
+    { text = tr("Ungroup"), key = keyFor("ungroup"), action = more.ungroup },
+    { sep = true },
+    { text = tr("Hide"), check = hidden, action = function() more.flag(row.list, "hidden", not hidden) end },
+    { text = tr("Lock"), check = locked, action = function() more.flag(row.list, "locked", not locked) end },
+    { sep = true },
+    { text = tr("Delete"), key = keyFor("delete"), action = function() if not locked then RUN.delete() end end },
+  } }
+  repaint()
 end
 
 openMenuAtMouse = function(items)
@@ -2117,7 +2514,7 @@ local function turnPoint()
 end
 
 local function shownVerts(ob)
-  local p = E.posed and E.posed.of[ob]
+  local p = E.shown and E.shown.of and E.shown.of[ob]
   return p and p.verts or ob.verts
 end
 
@@ -2372,8 +2769,7 @@ local function drawOverlays(gc, res, ox, oy, scale)
 end
 
 local function paintContext(ev)
-  if lang.current == "zh" then return zhfont.wrap(ev.context) end
-  return ev.context
+  return more.font.wrap(ev.context, lang.current)
 end
 
 local onPaintNow
@@ -2442,6 +2838,8 @@ onPaintNow = function(ev)
   view.w = view.w - cw
   local uw = more.uvedit.width(view.w)
   view.w = view.w - uw
+  local lw = more.objlist.width(view.w)
+  view.w = view.w - lw
   E.view = view
   if E.texFrame ~= textureFrame() then E.texDirty = true end
   -- bigger pixels while something moves if full quality can't keep up
@@ -2463,7 +2861,8 @@ onPaintNow = function(ev)
   if E.dirty3d or not E.last or E.last.W ~= W or E.last.H ~= H then
     E.posed, E.posedW = nil, nil
     if timeline.posing() then E.posed, E.posedW = anim.posed(E.model, timeline.clip(), E.frame, E.tmp) end
-    local shown = E.posed or E.model
+    E.shown = E.posed or mesh.shown(E.model)
+    local shown = E.shown
     local texels = E.tex.changed
     E.tex.changed = {}
     local moved = pictureChanged(shown, W, H)
@@ -2480,7 +2879,7 @@ onPaintNow = function(ev)
   end
   if E.dirty3d or not E.last then
     local t0 = os.clock()
-    local res = render.render(E.posed or E.model, E.cam, W, H, E.tex, { light = E.light, cutout = E.cutout })
+    local res = render.render(E.shown or E.model, E.cam, W, H, E.tex, { light = E.light, cutout = E.cutout })
     res.scale = scale
     E.last = res
     E.lastImg = nil
@@ -2505,13 +2904,14 @@ onPaintNow = function(ev)
     gc:drawImage(E.lastImg, Rectangle(0, 0, l.w, l.h), Rectangle(view.x + l.x * scale, view.y + l.y * scale, l.w * scale, l.h * scale))
   end
   drawOverlays(gc, E.last, view.x, view.y, scale)
-  if uw > 0 then more.uvedit.draw(gc, view.x + view.w, view.y, uw, view.h) else E.uvRect = nil end
-  if cw > 0 then colors.draw(gc, view.x + view.w + uw, view.y, cw, view.h) else E.colorRect, E.colorAreas = nil, nil end
+  if uw > 0 then more.uvedit.draw(gc, view.x + view.w, view.y, uw, view.h) else E.uvRect, E.uvBtns = nil, nil end
+  if lw > 0 then more.objlist.draw(gc, view.x + view.w + uw, view.y, lw, view.h) else E.listRect, E.listAreas = nil, nil end
+  if cw > 0 then colors.draw(gc, view.x + view.w + uw + lw, view.y, cw, view.h) else E.colorRect, E.colorAreas = nil, nil end
   drawToolbar(gc, items, tbh)
   if E.anim then timeline.draw(gc, view.y + view.h, tlh, rows) else E.tlRect, E.tlButtons = nil, nil end
   drawStatus(gc, view.y + view.h + tlh, gc.height - (view.y + view.h + tlh))
   if E.hover and not E.menu and not E.panel and not E.drag and not E.modal then
-    for _, list in ipairs({ E.toolRects or {}, items, E.tlButtons or {}, E.colorAreas or {} }) do
+    for _, list in ipairs({ E.toolRects or {}, items, E.tlButtons or {}, E.colorAreas or {}, E.listAreas or {}, E.uvBtns or {} }) do
       for _, r in ipairs(list) do
         if r.tip and inRect(E.hover[1], E.hover[2], r) then
           local key = RUN[r.id] and keyFor(r.id) or ""
@@ -2519,7 +2919,7 @@ onPaintNow = function(ev)
           local m = gc:measureText(text)
           local x, y = r.x + r.w + 5, r.y + 3
           if list == E.tlButtons then x, y = r.x, r.y - m.height - 8 end
-          if list == E.colorAreas then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
+          if list == E.colorAreas or list == E.listAreas or list == E.uvBtns then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
           if list == items then x, y = math.min(r.x, gc.width - m.width - 12), r.y + r.h + 3 end
           gc.color = Color { r = 24, g = 24, b = 30, a = 240 }
           gc:fillRect(Rectangle(x, y, m.width + 10, m.height + 6))
@@ -2639,7 +3039,7 @@ local function updateLoopCut(m)
   local h = E.hover
   m.pick, m.lines = nil, nil
   if not h then return end
-  local fid = hitAt(h[1] - E.view.x, h[2] - E.view.y)
+  local fid = more.pickable(hitAt(h[1] - E.view.x, h[2] - E.view.y))
   if not fid or fid == 0 then return end
   local oi, fi = fid // render.FACE_MUL, fid % render.FACE_MUL
   local o = E.model.objects[oi]
@@ -2778,7 +3178,7 @@ local function updateModal()
     if not m.set or m.set[vi] then
       local p = m.verts[vi]
       p[1], p[2], p[3] = move(q)
-      if m.set and E.mirror and math.abs(q[1]) <= 1e-4 then p[1] = 0 end
+      if m.set and (E.mirror or o.mirror) and math.abs(q[1]) <= 1e-4 then p[1] = 0 end
     end
   end
   for vi, vj in pairs(m.pairs or {}) do
@@ -2903,7 +3303,7 @@ local function beginBox(ev)
 end
 
 local function beginObjectSelect(lx, ly, ev)
-  local fid = hitAt(lx, ly)
+  local fid = more.pickable(hitAt(lx, ly))
   local oi = fid and fid > 0 and (fid // render.FACE_MUL) or nil
   local o = oi and E.model.objects[oi]
   E.msg = nil
@@ -2972,7 +3372,7 @@ local function beginElemSelect(lx, ly, ev)
   local o = selectedObj()
   local hit = o and not o.hidden and pickElem(o, ev.x, ev.y)
   if not hit then
-    local fid = hitAt(lx, ly)
+    local fid = more.pickable(hitAt(lx, ly))
     local oi = fid and fid > 0 and fid // render.FACE_MUL
     if oi and oi ~= E.sel then
       clearSel()
@@ -2998,7 +3398,7 @@ local function beginElemSelect(lx, ly, ev)
 end
 
 local function beginFaceSelect(lx, ly, ev)
-  local fid = hitAt(lx, ly)
+  local fid = more.pickable(hitAt(lx, ly))
   E.msg = nil
   if not fid or fid == 0 then
     if not ev.shiftKey and not ev.ctrlKey then clearSel() end
@@ -3059,7 +3459,7 @@ local function finishBox(ev)
     local now = {}
     if b.add or b.sub then for _, o in ipairs(selObjs()) do now[o] = true end end
     for oi, o in ipairs(E.model.objects) do
-      if hit[oi] then now[o] = not b.sub or nil end
+      if hit[oi] and not o.locked then now[o] = not b.sub or nil end
       if now[o] then list[#list + 1] = o end
     end
     return selectObjs(list)
@@ -3117,7 +3517,7 @@ end
 local function placeCursor(lx, ly)
   local res = E.last
   local ox, oy, oz, dx, dy, dz = render.ray(res.S, lx / res.scale, ly / res.scale)
-  local hit = pick.raycast(E.posed or E.model, ox, oy, oz, dx, dy, dz)
+  local hit = pick.raycast(E.shown or E.model, ox, oy, oz, dx, dy, dz)
   local p = hit and { hit.x, hit.y, hit.z }
   if not p and math.abs(dy) > 1e-6 and -oy / dy > 0 then
     local t = -oy / dy
@@ -3224,6 +3624,11 @@ local function onMouseDown(ev)
     return
   end
   if colors.over(ev.x, ev.y) then return colors.down(ev) end
+  if more.objlist.over(ev.x, ev.y) then
+    more.objlist.down(ev)
+    repaint()
+    return
+  end
   if more.uvedit.over(ev.x, ev.y) then
     more.uvedit.down(ev)
     repaint()
@@ -3354,6 +3759,10 @@ local function onMouseMove(ev)
   if E.drag == "gizmo" then
     if E.gverts and E.gdrag then
       E.msg = gizmo.update(E.gdrag, E.gverts, ev.x, ev.y, E.grid)
+      local half = selectedObj()
+      if E.gizmoSet and half and half.mirror then
+        for vi in pairs(E.gizmoSet) do if math.abs(E.gdrag.orig[vi][1]) <= 1e-4 then E.gverts[vi][1] = 0 end end
+      end
       if E.grab then poseFrom(E.gdrag.kind, E.grab, E.gverts) end
       E.moved = true
     end
@@ -3368,12 +3777,12 @@ local function onMouseMove(ev)
     end
     E.hoverObj = nil
     if inView(ev.x, ev.y) and not E.hotHandle then
-      local fid = hitAt(ev.x - E.view.x, ev.y - E.view.y)
+      local fid = more.pickable(hitAt(ev.x - E.view.x, ev.y - E.view.y))
       if fid and fid > 0 then E.hoverObj = fid // render.FACE_MUL end
     end
     -- only redraw when the highlighted thing changes
     local sig = { tostring(E.hotHandle), tostring(E.hoverObj) }
-    for _, list in ipairs({ E.toolbar or {}, E.toolRects or {}, E.flagRects or {}, E.tlButtons or {}, E.colorAreas or {}, E.panel and E.panel.rects or {} }) do
+    for _, list in ipairs({ E.toolbar or {}, E.toolRects or {}, E.flagRects or {}, E.tlButtons or {}, E.colorAreas or {}, E.listAreas or {}, E.uvBtns or {}, E.panel and E.panel.rects or {} }) do
       for k, r in ipairs(list) do if inRect(ev.x, ev.y, r) then sig[#sig + 1] = k end end
       sig[#sig + 1] = "/"
     end
@@ -3427,7 +3836,7 @@ local function onMouseMove(ev)
     for i, p in ipairs(E.moveAll) do
       local q = E.moveOrig[i]
       if not only or only[i] then
-        local mx = (E.mirror and only and math.abs(q[1]) <= 1e-4) and 0 or sx
+        local mx = ((E.mirror or o.mirror) and only and math.abs(q[1]) <= 1e-4) and 0 or sx
         p[1], p[2], p[3] = q[1] + mx, q[2] + sy, q[3] + sz
       elseif mm and mm[i] then
         p[1], p[2], p[3] = q[1] - sx, q[2] + sy, q[3] + sz
@@ -3511,6 +3920,10 @@ local function onWheel(ev)
   end
   if timeline.overTimeline() then return timeline.wheel(ev) end
   if colors.over(ev.x, ev.y) then return colors.wheel(ev) end
+  if more.objlist.over(ev.x, ev.y) then
+    more.objlist.wheel(ev)
+    return repaint()
+  end
   if more.uvedit.over(ev.x, ev.y) then
     more.uvedit.wheel(ev)
     return repaint()
@@ -3560,14 +3973,15 @@ RUN.delete = function()
   if timeline.overTimeline() then return timeline.deleteKeys() end
   if E.mode == "edit" then doDeleteFaces() else doDeleteObject() end
 end
-RUN.all = selectAll
-RUN.none = selectNone
+function more.overUV() return E.hover and more.uvedit.over(E.hover[1], E.hover[2]) end
+RUN.all = function() if not (more.overUV() and more.uvedit.all(true)) then selectAll() end end
+RUN.none = function() if not (more.overUV() and more.uvedit.all(false)) then selectNone() end end
 RUN.invert = selectInvert
 RUN.linked = selectLinked
 RUN.select = function() setTool("select") end
-RUN.vert = function() setSelectMode("vert") end
-RUN.edge = function() setSelectMode("edge") end
-RUN.face = function() setSelectMode("face") end
+RUN.vert = function() if more.overUV() then more.uvedit.setMode("vert") else setSelectMode("vert") end end
+RUN.edge = function() if more.overUV() then more.uvedit.setMode("edge") else setSelectMode("edge") end end
+RUN.face = function() if more.overUV() then more.uvedit.setMode("face") else setSelectMode("face") end end
 RUN.inset = function() if timeline.posing() then timeline.insertKey() else doInset() end end
 RUN.bevel = doBevel
 RUN.merge = doMergeVerts
@@ -3621,6 +4035,14 @@ RUN.uvedit = function()
     setSelectMode("face")
   end
 end
+RUN.group = function() more.group() end
+RUN.ungroup = function() more.ungroup() end
+RUN.lock = function() more.flag(selObjs(), "locked", true) end
+RUN.objlist = function()
+  E.list = not E.list
+  prefs.list = E.list
+end
+RUN.mirrormod = more.mirrorModifier
 RUN.ik = function()
   E.ik = not E.ik
   E.msg = E.ik and tr("IK on: move a hand or foot, the parts above it bend") or tr("IK off")
@@ -3709,6 +4131,8 @@ local function bindSprite(spr)
   end)
 end
 
+more.bindSprite = bindSprite
+
 local function openEditor(plugin)
   local spr = activeSprite()
   if not spr then
@@ -3719,7 +4143,7 @@ local function openEditor(plugin)
     E.dlg:close()
   end
   E = {
-    mode = "object", tool = "move", scale = prefs.scale or (more.linux and 2 or 1), light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false, colors = prefs.colors ~= false,
+    mode = "object", tool = "move", scale = prefs.scale or (more.linux and 2 or 1), light = true, grid = 1 / 16, fsel = {}, vsel = {}, esel = {}, osel = {}, smode = "face", frame = 1, clip = 1, tmp = {}, ksel = {}, autokey = true, cursor = { 0, 0, 0 }, pivot = "center", lastPaint = {}, mirror = false, colors = prefs.colors ~= false, list = prefs.list == true,
     cam = render.newCamera(),
   }
   bindSprite(spr)
@@ -3769,7 +4193,7 @@ function init(plugin)
     paintTool = function() setTool("paint") end,
   }, tr)
   more.uvedit.init({
-    state = function() return E end, active = selectedObj, save = saveModel, color = themeColor, rect = themeRect,
+    state = function() return E end, active = selectedObj, save = saveModel, color = themeColor, rect = themeRect, icons = function() return icons end,
     cel = function()
       local l = app.layer
       return l and l.isImage and l.isEditable and l.sprite == E.sprite and l:cel(textureFrame()) or nil
@@ -3786,6 +4210,15 @@ function init(plugin)
       syncSel("face")
     end,
   }, more.uvops, tr)
+  more.objlist.init({
+    state = function() return E end, color = themeColor, triangle = triangle, selObjs = selObjs,
+    members = more.members, group = more.group, flag = more.flag, menu = more.groupMenu,
+    select = function(list, active)
+      clearSel()
+      if E.mode == "edit" and #list ~= 1 then E.mode = "object" end
+      selectObjs(list, active)
+    end,
+  }, tr)
   prefs = plugin.preferences
   lang.current = prefs.lang or "en"
   local group = "view_new"

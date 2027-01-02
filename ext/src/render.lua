@@ -452,7 +452,18 @@ function R.render(model, cam, W, H, tex, opts)
     end
   end
 
-  return { W = W, H = H, x = x0, y = y0, w = bw, h = bh, bytes = table.concat(col, "", 1, bw * bh), zb = zb, col = col, fid = fid, texel = texel, shades = shades, S = S, proj = proj }
+  -- the editor only works with the real points, not with the ones a mirror made
+  local all = {}
+  for oi, obj in ipairs(model.objects) do
+    all[oi] = proj[oi].scr
+    if obj.nv then
+      local own = {}
+      for vi = 1, obj.nv do own[vi] = all[oi][vi] end
+      proj[oi].scr = own
+    end
+  end
+
+  return { W = W, H = H, x = x0, y = y0, w = bw, h = bh, bytes = table.concat(col, "", 1, bw * bh), zb = zb, col = col, fid = fid, texel = texel, shades = shades, S = S, proj = proj, all = all }
 end
 
 -- Only the texture changed since the last render: color the pixels that show those texels again.
@@ -474,7 +485,7 @@ function R.recolor(res, model, tex, old)
       u0, v0, u1, v1 = min(u0, q[1]), min(v0, q[2]), max(u1, q[1]), max(v1, q[2])
     end
     if u0 <= tx1 + 1 and u1 >= tx0 and v0 <= ty1 + 1 and v1 >= ty0 or u0 < 0 or v0 < 0 or u1 > tw or v1 > tex.h then
-      local scr = res.proj[oi].scr
+      local scr = res.all[oi]
       for _, vi in ipairs(f.v) do
         local p = scr[vi]
         if p then

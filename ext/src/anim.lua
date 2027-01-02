@@ -66,6 +66,12 @@ local function inverse(m)
     C1 / det, (b * g - a * h) / det, (a * e - b * d) / det }
 end
 
+A.inverse = inverse
+
+-- mesh.full, which gives mirrored objects their other half
+local full = function(o) return o end
+function A.init(f) full = f end
+
 function A.rest() return { p = { 0, 0, 0 }, r = { 0, 0, 0, 1 }, s = { 1, 1, 1 } } end
 local function copyPose(k)
   return { p = { k.p[1], k.p[2], k.p[3] }, r = { k.r[1], k.r[2], k.r[3], k.r[4] }, s = { k.s[1], k.s[2], k.s[3] }, tex = k.tex }
@@ -248,6 +254,9 @@ local function slope(v0, v1, v2, t0, t1, t2)
   return math.max(-top, math.min(top, m))
 end
 
+-- the same without the brake: a spline swings past a key instead of stopping there
+local function free(v0, v1, v2, t0, t1, t2) return (v2 - v0) / (t2 - t0) end
+
 local function channel(k0, k1, k2, k3, t0, t1, t2, t3, n, f, key)
   local h = t2 - t1
   local t = (f - t1) / h
@@ -264,8 +273,10 @@ local function channel(k0, k1, k2, k3, t0, t1, t2, t3, n, f, key)
     if k1.e == "linear" then
       out[i] = a + (b - a) * t
     else
-      local m1 = k0 and slope(k0[key][i] * s0, a, b, t0, t1, t2) * h or 0
-      local m2 = k3 and slope(a, b, k3[key][i] * s3, t1, t2, t3) * h or 0
+      local spline = k1.e == "spline"
+      local way, last = spline and free or slope, spline and b - a or 0
+      local m1 = k0 and way(k0[key][i] * s0, a, b, t0, t1, t2) * h or last
+      local m2 = k3 and way(a, b, k3[key][i] * s3, t1, t2, t3) * h or last
       local t_2, t_3 = t * t, t * t * t
       out[i] = (2 * t_3 - 3 * t_2 + 1) * a + (t_3 - 2 * t_2 + t) * m1 + (3 * t_2 - 2 * t_3) * b + (t_3 - t_2) * m2
     end
@@ -349,12 +360,13 @@ function A.posed(model, clip, f, tmp)
     local w = W[o.id]
     local m, t = w.m, w.t
     local verts = {}
+    local o, real = full(o), o
     for vi, p in ipairs(o.verts) do
       local x, y, z = apply(m, p[1], p[2], p[3])
       verts[vi] = { x + t[1], y + t[2], z + t[3] }
     end
-    out.objects[i] = { verts = verts, faces = o.faces, doubleSided = o.doubleSided, hidden = o.hidden }
-    out.of[o] = out.objects[i]
+    out.objects[i] = { verts = verts, faces = o.faces, doubleSided = o.doubleSided, hidden = o.hidden, source = o.source, nv = o.nv, nf = o.nf }
+    out.of[real] = out.objects[i]
   end
   return out, W
 end

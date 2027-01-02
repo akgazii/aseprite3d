@@ -188,6 +188,74 @@ function M.duplicate(model, obj)
   return o
 end
 
+-- An object whose other half is made by itself: o.mirror copies everything to the other side of x = 0.
+-- The real points and faces come first (nv, nf), source[face] tells which face a made one is a copy of.
+-- real = true gives a mesh of its own that doesn't need the mirror anymore, without the walls in the middle.
+function M.full(o, real)
+  if not o.mirror then return o end
+  local out = {}
+  for k, v in pairs(o) do out[k] = v end
+  out.verts, out.faces, out.source, out.nv, out.nf, out.mirror = {}, {}, {}, #o.verts, #o.faces, nil
+  local twin = {}
+  for i, p in ipairs(o.verts) do out.verts[i] = real and { p[1], p[2], p[3] } or p end
+  for i, p in ipairs(o.verts) do
+    if math.abs(p[1]) < 1e-4 then
+      twin[i] = i
+      if real then out.verts[i][1] = 0 end
+    else
+      out.verts[#out.verts + 1] = { -p[1], p[2], p[3] }
+      twin[i] = #out.verts
+    end
+  end
+  local wall = {}
+  for fi, f in ipairs(o.faces) do
+    wall[fi] = true
+    for _, v in ipairs(f.v) do if twin[v] ~= v then wall[fi] = nil end end
+    if not real then out.faces[fi] = f elseif not wall[fi] or o.doubleSided then out.faces[#out.faces + 1] = M.copy(f) end
+  end
+  for fi, f in ipairs(o.faces) do
+    if not wall[fi] then
+      local n, nf = #f.v, { v = {}, uv = f.uv and {} }
+      for k = 1, n do
+        nf.v[k] = twin[f.v[n + 1 - k]]
+        if f.uv then nf.uv[k] = { f.uv[n + 1 - k][1], f.uv[n + 1 - k][2] } end
+      end
+      out.faces[#out.faces + 1] = nf
+      out.source[#out.faces] = fi
+    end
+  end
+  if real then out.source, out.nv, out.nf = nil, nil, nil end
+  return out
+end
+
+local function anyMirror(model)
+  for _, o in ipairs(model.objects) do if o.mirror then return true end end
+end
+
+-- what there is to see: the model itself, or a copy with the other halves. of[object] is its picture
+function M.shown(model)
+  if not anyMirror(model) then return model end
+  local out = { objects = {}, of = {} }
+  for i, o in ipairs(model.objects) do
+    out.objects[i] = M.full(o)
+    out.of[o] = out.objects[i]
+  end
+  return out
+end
+
+-- for files: every mirror made real. Parts keep turning around the same point
+function M.applied(model, origin)
+  if not anyMirror(model) then return model end
+  local out = {}
+  for k, v in pairs(model) do out[k] = v end
+  out.objects = {}
+  for i, o in ipairs(model.objects) do
+    out.objects[i] = M.full(o, true)
+    if o.mirror then out.objects[i].pivot = origin(o) end
+  end
+  return out
+end
+
 local function ser(v, out)
   local t = type(v)
   if t == "table" then

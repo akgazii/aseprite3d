@@ -111,7 +111,7 @@ local function targets()
   local e, l = E(), C.selObjs()
   if #l > 0 then return l end
   local all = {}
-  for _, o in ipairs(e.model.objects) do if not o.hidden then all[#all + 1] = o end end
+  for _, o in ipairs(e.model.objects) do if not o.hidden and not o.locked then all[#all + 1] = o end end
   return all
 end
 
@@ -419,6 +419,7 @@ local function menuKeys()
     end },
     { sep = true },
     { text = tr("Smooth"), check = ease == "smooth", action = function() setEase("smooth") end },
+    { text = tr("Spline"), check = ease == "spline", action = function() setEase("spline") end },
     { text = tr("Linear"), check = ease == "linear", action = function() setEase("linear") end },
     { text = tr("Hold"), check = ease == "step", action = function() setEase("step") end },
   }
@@ -624,7 +625,12 @@ function T.draw(gc, y0, h, rows)
         prev = mx
         if f > first and f <= first + cols then
           gc.color = on and rgba(255, 165, 50) or row.paint and rgba(255, 130, 175) or rgba(235, 235, 240)
-          if k.e == "step" then gc:fillRect(Rectangle(mx - 2, my - 2, 5, 5)) else diamond(gc, mx, my, 4) end
+          if k.e == "step" then gc:fillRect(Rectangle(mx - 2, my - 2, 5, 5))
+          elseif k.e == "spline" then
+            gc:fillRect(Rectangle(mx - 1, my - 3, 3, 7))
+            gc:fillRect(Rectangle(mx - 3, my - 1, 7, 3))
+            gc:fillRect(Rectangle(mx - 2, my - 2, 5, 5))
+          else diamond(gc, mx, my, 4) end
           if k.e == "linear" then
             gc.color = rgba(40, 40, 46)
             diamond(gc, mx, my, 2)
@@ -728,6 +734,10 @@ function T.down(ev)
   local f, row, onGrid = cellAt(ev.x, ev.y)
   if ev.x < g.x then
     if not row or row.paint then return end
+    if row.o.locked then
+      e.msg = tr("%s is locked", row.o.name)
+      return
+    end
     local list, had = C.selObjs(), false
     if not ev.shiftKey then list = {} end
     for i, o in ipairs(list) do if o == row.o then had = true table.remove(list, i) break end end
@@ -757,12 +767,12 @@ function T.down(ev)
       return C.repaint()
     end
     if not e.ksel[name] then e.ksel = { [name] = true } end
-    if not row.paint then C.selectObjs({ row.o }) end
+    if not row.paint and not row.o.locked then C.selectObjs({ row.o }) end
     T.setFrame(f)
     e.tl = { kind = "keys", f0 = f, df = 0 }
   else
     if not ev.shiftKey then e.ksel = {} end
-    if row and not row.paint then C.selectObjs({ row.o }) end
+    if row and not row.paint and not row.o.locked then C.selectObjs({ row.o }) end
     T.setFrame(f)
     e.tl = { kind = "box", x0 = ev.x, y0 = ev.y, x1 = ev.x, y1 = ev.y }
   end
